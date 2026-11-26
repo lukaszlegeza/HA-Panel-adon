@@ -1,0 +1,31 @@
+configuration:
+  server_url:
+    name: "Adres serwera HA Panel"
+    description: "Pełny adres URL Twojego serwera HA Panel (np. https://panel.twojadomena.pl)."
+  pairing_code:
+    name: "Jednorazowy kod parujący"
+    description: "Kod wygenerowany w Portalu Klienta HA Panel. Wymagany tylko przy pierwszym połączeniu lub po rotacji sekretu."
+  verify_ssl:
+    name: "Weryfikuj certyfikat SSL"
+    description: "Zalecane włączenie dla serwerów produkcyjnych HTTPS. Wyłącz wyłącznie w środowiskach testowych z certyfikatem self-signed."
+  read_only_mode:
+    name: "Tryb tylko do odczytu (zalecany)"
+    description: "Blokuje lokalnie wszelkie zdalne akcje modyfikujące stan Home Assistant (usługi, aktualizacje, backupy)."
+  allow_service_calls:
+    name: "Zezwól na sterowanie encjami i automatyzacjami"
+    description: "Wymaga wyłączenia trybu tylko do odczytu. Pozwala na wywoływanie usług HA oraz zarządzanie automatyzacjami."
+  allow_remote_updates:
+    name: "Zezwól na zdalne aktualizacje"
+    description: "Wymaga wyłączenia trybu tylko do odczytu. Pozwala na uruchamianie aktualizacji komponentów (update.*)."
+  allow_cloud_backups:
+    name: "Zezwól na zaszyfrowane kopie zapasowe w chmurze"
+    description: "Wymaga wyłączenia trybu tylko do odczytu oraz ustawienia klucza szyfrowania (min. 8 znaków)."
+  allow_view_logs:
+    name: "Zezwól na podgląd logów systemowych"
+    description: "Pozwala na odczyt końcówki dziennika błędów Home Assistant (home-assistant.log)."
+  backup_encryption_key:
+    name: "Lokalny klucz szyfrowania backupów (.enc)"
+    description: "Hasło (min. 8 znaków) używane do szyfrowania AES-256-GCM przed wysłaniem kopii zapasowej. Nigdy nie opuszcza HA."
+  log_level:
+    name: "Poziom logowania dodatku"
+    description: "Szczegółowość komunikatów w zakładce Logi dodatku."

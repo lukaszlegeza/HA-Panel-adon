@@ -1,0 +1,39 @@
+name: "HA Panel Agent"
+version: "0.2.0"
+slug: "ha_panel_agent"
+description: "Bezpieczny agent tunelu WSS (Defense in Depth) łączący Home Assistant z platformą HA Panel bez otwierania portów."
+url: "https://github.com/lukaszlegeza/HA-Panel-adon/tree/main/ha_panel_agent"
+arch:
+  - aarch64
+  - amd64
+  - armhf
+  - armv7
+  - i386
+startup: services
+boot: auto
+init: false
+homeassistant_api: true
+hassio_api: true
+hassio_role: manager
+options:
+  server_url: ""
+  pairing_code: ""
+  verify_ssl: true
+  read_only_mode: true
+  allow_service_calls: false
+  allow_remote_updates: false
+  allow_cloud_backups: false
+  allow_view_logs: true
+  backup_encryption_key: ""
+  log_level: "info"
+schema:
+  server_url: "url?"
+  pairing_code: "str?"
+  verify_ssl: "bool"
+  read_only_mode: "bool"
+  allow_service_calls: "bool"
+  allow_remote_updates: "bool"
+  allow_cloud_backups: "bool"
+  allow_view_logs: "bool"
+  backup_encryption_key: "password?"
+  log_level: "list(debug|info|warning|error)"

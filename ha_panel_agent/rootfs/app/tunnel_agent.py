@@ -1,0 +1,452 @@
+"""Outbound WSS tunnel agent for Home Assistant OS / Supervised Add-on."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import json
+import logging
+import random
+from typing import Any
+
+import aiohttp
+
+from .const import (
+    AGENT_VERSION_HEADER,
+    DEFAULT_WS_PATH,
+    HEARTBEAT_INTERVAL_SECONDS,
+    INITIAL_BACKOFF_SECONDS,
+    MAX_BACKOFF_SECONDS,
+    OPT_BACKUP_ENCRYPTION_KEY,
+    OPT_PAIRING_CODE,
+    OPT_SERVER_URL,
+    OPT_VERIFY_SSL,
+)
+from .crypto import (
+    AntiReplayValidator,
+    BackupCryptoError,
+    LocalPolicyError,
+    LocalPolicyEvaluator,
+    ReplayProtectionError,
+    compute_sha256,
+    derive_session_secret,
+    encrypt_backup_bytes,
+)
+from .ha_bridge import HABridgeError, HomeAssistantBridge
+from .state_store import CredentialsStore, PairedCredentials, hash_pairing_code
+
+_LOGGER = logging.getLogger(__name__)
+
+
+def to_ws_url(server_url: str, ws_path: str = DEFAULT_WS_PATH) -> str:
+    clean = server_url.strip().rstrip("/")
+    path = ws_path if ws_path.startswith("/") else f"/{ws_path}"
+    if clean.startswith("https://"):
+        return "wss://" + clean.removeprefix("https://") + path
+    if clean.startswith("http://"):
+        return "ws://" + clean.removeprefix("http://") + path
+    raise ValueError(f"Unsupported server_url scheme: {server_url}")
+
+
+class HAPanelAddonAgent:
+    """Pairs with HA Panel backend, maintains persistent WSS tunnel, and serves HMAC-verified RPCs."""
+
+    def __init__(
+        self,
+        options: dict[str, Any],
+        *,
+        store: CredentialsStore | None = None,
+        bridge: HomeAssistantBridge | None = None,
+    ) -> None:
+        self.options = dict(options or {})
+        self.store = store or CredentialsStore()
+        self.bridge = bridge or HomeAssistantBridge()
+        self._stop_event = asyncio.Event()
+        self._session_secret = ""
+        self._anti_replay = AntiReplayValidator()
+
+    def stop(self) -> None:
+        self._stop_event.set()
+
+    @property
+    def verify_ssl(self) -> bool:
+        return bool(self.options.get(OPT_VERIFY_SSL, True))
+
+    async def pair_with_server(
+        self,
+        ext_session: aiohttp.ClientSession,
+        ha_session: aiohttp.ClientSession,
+        *,
+        server_url: str,
+        pairing_code: str,
+    ) -> PairedCredentials:
+        clean_url = server_url.strip().rstrip("/")
+        clean_code = pairing_code.strip()
+
+        ha_version: str | None = None
+        location_name: str | None = None
+        try:
+            cfg = await self.bridge.get_config(ha_session)
+            ha_version = cfg.get("version")
+            location_name = cfg.get("location_name")
+        except Exception as exc:
+            _LOGGER.warning("Nie udało się odczytać metadanych HA przed parowaniem: %s", exc)
+
+        payload = {
+            "pairing_code": clean_code,
+            "ha_version": ha_version,
+            "location_name": location_name,
+            "agent_version": AGENT_VERSION_HEADER,
+        }
+        async with ext_session.post(
+            f"{clean_url}/api/v1/agent/pair",
+            json=payload,
+            timeout=aiohttp.ClientTimeout(total=15),
+        ) as resp:
+            if resp.status in (400, 404):
+                detail = await resp.text()
+                raise RuntimeError(f"Kod parujący został odrzucony przez serwer ({resp.status}): {detail}")
+            if resp.status >= 400:
+                detail = await resp.text()
+                raise RuntimeError(f"Błąd serwera HA Panel podczas parowania ({resp.status}): {detail}")
+            data = await resp.json()
+
+        secret_val = str(data.get("instance_secret") or data.get("agent_token") or "").strip()
+        if not secret_val:
+            raise RuntimeError("Serwer HA Panel nie zwrócił sekretu instancji podczas parowania.")
+
+        creds = PairedCredentials(
+            server_url=clean_url,
+            ws_path=str(data.get("ws_path") or DEFAULT_WS_PATH),
+            instance_id=str(data["instance_id"]),
+            instance_name=str(data.get("instance_name") or data["instance_id"]),
+            key_prefix=str(data.get("key_prefix") or ""),
+            instance_secret=secret_val,
+            last_pairing_code_sha256=hash_pairing_code(clean_code),
+        )
+        self.store.save(creds)
+        _LOGGER.info(
+            "Pomyślnie sparowano instancję '%s' (%s, key_prefix=%s).",
+            creds.instance_name,
+            creds.instance_id,
+            creds.key_prefix,
+        )
+        return creds
+
+    async def ensure_credentials(
+        self,
+        ext_session: aiohttp.ClientSession,
+        ha_session: aiohttp.ClientSession,
+    ) -> PairedCredentials | None:
+        server_url = str(self.options.get(OPT_SERVER_URL) or "").strip().rstrip("/")
+        pairing_code = str(self.options.get(OPT_PAIRING_CODE) or "").strip()
+
+        if self.store.should_pair(server_url=server_url, pairing_code=pairing_code):
+            if not server_url:
+                _LOGGER.error("Brak parametru 'server_url' w konfiguracji dodatku.")
+                return None
+            return await self.pair_with_server(
+                ext_session,
+                ha_session,
+                server_url=server_url,
+                pairing_code=pairing_code,
+            )
+
+        creds = self.store.load()
+        if creds is None:
+            _LOGGER.warning(
+                "Dodatek nie jest jeszcze sparowany. Uzupełnij 'server_url' oraz 'pairing_code' w zakładce Konfiguracja i uruchom ponownie dodatek."
+            )
+            return None
+
+        # If user updated server_url without re-pairing (e.g. domain change), honor configured URL
+        if server_url and server_url != creds.server_url:
+            creds.server_url = server_url
+            self.store.save(creds)
+
+        return creds
+
+    async def handle_rpc(
+        self,
+        ha_session: aiohttp.ClientSession,
+        method: str,
+        params: dict[str, Any],
+        allowed_actions: list[str] | None,
+    ) -> Any:
+        policy = LocalPolicyEvaluator(self.options)
+        policy.assert_allowed(method, params, allowed_actions)
+
+        if method == "check_connection":
+            return await self.bridge.check_connection(ha_session)
+        if method == "get_config":
+            return await self.bridge.get_config(ha_session)
+        if method == "get_states":
+            return await self.bridge.get_states(ha_session)
+        if method == "get_state":
+            return await self.bridge.get_state(ha_session, str(params["entity_id"]))
+        if method == "get_repairs_issues":
+            return await self.bridge.get_repairs_issues(ha_session)
+        if method == "ignore_repair_issue":
+            await self.bridge.ignore_repair_issue(
+                ha_session,
+                str(params["domain"]),
+                str(params["issue_id"]),
+                ignore=bool(params.get("ignore", True)),
+            )
+            return None
+        if method == "get_supervisor_endpoint":
+            return await self.bridge.get_supervisor_endpoint(ha_session, str(params["subpath"]))
+        if method == "get_registries":
+            return await self.bridge.get_registries(ha_session, params)
+        if method == "get_error_log":
+            return await self.bridge.get_error_log(ha_session)
+        if method == "fetch_diagnostics":
+            return await self.bridge.fetch_diagnostics(ha_session)
+        if method == "call_service":
+            return await self.bridge.call_service(
+                ha_session,
+                str(params["domain"]),
+                str(params["service"]),
+                dict(params.get("service_data") or {}),
+            )
+        if method == "get_automation_details":
+            return await self.bridge.get_automation_details(
+                ha_session,
+                str(params["automation_id"]),
+            )
+        if method == "create_encrypted_backup":
+            passphrase = str(self.options.get(OPT_BACKUP_ENCRYPTION_KEY) or "")
+            if len(passphrase) < 8:
+                raise BackupCryptoError(
+                    "Brak lokalnego klucza szyfrowania backupów w konfiguracji dodatku (min. 8 znaków)."
+                )
+            config = await self.bridge.get_config(ha_session)
+            states = await self.bridge.get_states(ha_session)
+            ha_ver = str(config.get("version") or "unknown")
+            snapshot_payload = json.dumps(
+                {
+                    "ha_version": ha_ver,
+                    "location_name": config.get("location_name"),
+                    "states_count": len(states),
+                    "source": AGENT_VERSION_HEADER,
+                },
+                ensure_ascii=False,
+            ).encode("utf-8")
+            encrypted = await asyncio.to_thread(encrypt_backup_bytes, snapshot_payload, passphrase)
+            return {
+                "filename": f"ha_backup_{ha_ver}.enc",
+                "ciphertext_b64": base64.b64encode(encrypted).decode("ascii"),
+                "sha256_checksum": compute_sha256(encrypted),
+                "encryption_algorithm": "AES-256-GCM",
+            }
+
+        raise ValueError(f"Unsupported RPC method: {method}")
+
+    async def dispatch_rpc_and_reply(
+        self,
+        ws: aiohttp.ClientWebSocketResponse,
+        ha_session: aiohttp.ClientSession,
+        msg: dict[str, Any],
+    ) -> None:
+        request_id = msg.get("request_id")
+        method = str(msg.get("action") or msg.get("method") or "")
+        params = dict(msg.get("payload") if "payload" in msg else (msg.get("params") or {}))
+        allowed_actions = msg.get("allowed_actions")
+        try:
+            self._anti_replay.validate(
+                session_secret=self._session_secret,
+                request_id=request_id,
+                timestamp=msg.get("timestamp"),
+                action=method,
+                payload=params,
+                signature=msg.get("signature"),
+            )
+            result = await self.handle_rpc(ha_session, method, params, allowed_actions)
+            await ws.send_json(
+                {
+                    "type": "rpc_response",
+                    "request_id": request_id,
+                    "ok": True,
+                    "result": result,
+                }
+            )
+        except ReplayProtectionError as exc:
+            _LOGGER.warning("Odrzucono ramkę RPC '%s': %s (%s)", method, exc.message, exc.code)
+            await ws.send_json(
+                {
+                    "type": "rpc_response",
+                    "request_id": request_id,
+                    "ok": False,
+                    "error": {"code": exc.code, "message": exc.message},
+                }
+            )
+        except LocalPolicyError as exc:
+            await self.bridge.write_logbook_denial(ha_session, method, exc.message)
+            await ws.send_json(
+                {
+                    "type": "rpc_response",
+                    "request_id": request_id,
+                    "ok": False,
+                    "error": {"code": exc.code, "message": exc.message},
+                }
+            )
+        except HABridgeError as exc:
+            await ws.send_json(
+                {
+                    "type": "rpc_response",
+                    "request_id": request_id,
+                    "ok": False,
+                    "error": {"code": exc.code, "message": exc.message},
+                }
+            )
+        except Exception as exc:
+            await ws.send_json(
+                {
+                    "type": "rpc_response",
+                    "request_id": request_id,
+                    "ok": False,
+                    "error": {"code": "api_error", "message": str(exc)},
+                }
+            )
+
+    async def _send_snapshot_push(
+        self,
+        ws: aiohttp.ClientWebSocketResponse,
+        ha_session: aiohttp.ClientSession,
+    ) -> None:
+        try:
+            diag = await self.bridge.fetch_diagnostics(ha_session)
+            await ws.send_json(
+                {
+                    "type": "snapshot_push",
+                    "ha_version": diag.get("ha_version"),
+                    "location_name": diag.get("location_name"),
+                    "available_updates": diag.get("available_updates", []),
+                    "repairs_issues": diag.get("repairs_issues", []),
+                }
+            )
+        except Exception as exc:
+            _LOGGER.warning("Nie udało się wysłać wstępnego snapshot_push: %s", exc)
+
+    async def _heartbeat_loop(
+        self,
+        ws: aiohttp.ClientWebSocketResponse,
+        ha_session: aiohttp.ClientSession,
+    ) -> None:
+        while not self._stop_event.is_set() and not ws.closed:
+            await asyncio.sleep(HEARTBEAT_INTERVAL_SECONDS)
+            if ws.closed or self._stop_event.is_set():
+                break
+            ha_version = None
+            location_name = None
+            try:
+                cfg = await self.bridge.get_config(ha_session)
+                ha_version = cfg.get("version")
+                location_name = cfg.get("location_name")
+            except Exception:
+                pass
+            await ws.send_json(
+                {
+                    "type": "heartbeat",
+                    "ha_version": ha_version,
+                    "location_name": location_name,
+                }
+            )
+
+    async def run_forever(self) -> None:
+        ext_connector = aiohttp.TCPConnector(ssl=self.verify_ssl)
+        ha_connector = aiohttp.TCPConnector()
+
+        async with (
+            aiohttp.ClientSession(connector=ext_connector) as ext_session,
+            aiohttp.ClientSession(connector=ha_connector) as ha_session,
+        ):
+            creds: PairedCredentials | None = None
+            while not self._stop_event.is_set() and creds is None:
+                try:
+                    creds = await self.ensure_credentials(ext_session, ha_session)
+                except Exception as exc:
+                    _LOGGER.error("Błąd parowania z serwerem HA Panel: %s", exc)
+                if creds is None:
+                    # Wait calmly for user to edit configuration and restart add-on
+                    try:
+                        await asyncio.wait_for(self._stop_event.wait(), timeout=30.0)
+                    except TimeoutError:
+                        continue
+
+            if creds is None or self._stop_event.is_set():
+                return
+
+            ws_url = to_ws_url(creds.server_url, creds.ws_path)
+            backoff = INITIAL_BACKOFF_SECONDS
+
+            while not self._stop_event.is_set():
+                hb_task: asyncio.Task[None] | None = None
+                try:
+                    _LOGGER.info("Łączenie z tunelem HA Panel: %s", ws_url)
+                    async with ext_session.ws_connect(
+                        ws_url,
+                        headers={"Authorization": f"Bearer {creds.instance_secret}"},
+                        heartbeat=HEARTBEAT_INTERVAL_SECONDS,
+                    ) as ws:
+                        backoff = INITIAL_BACKOFF_SECONDS
+                        async for msg in ws:
+                            if msg.type == aiohttp.WSMsgType.TEXT:
+                                try:
+                                    payload = json.loads(msg.data)
+                                except json.JSONDecodeError:
+                                    continue
+
+                                msg_type = payload.get("type")
+                                if msg_type == "auth_ok":
+                                    nonce = str(payload.get("session_nonce") or "")
+                                    self._session_secret = derive_session_secret(
+                                        creds.instance_secret, nonce
+                                    )
+                                    _LOGGER.info(
+                                        "Tunel WSS aktywny dla instancji '%s' (%s). Polityka read_only_mode=%s.",
+                                        creds.instance_name,
+                                        creds.instance_id,
+                                        LocalPolicyEvaluator(self.options).read_only_mode,
+                                    )
+                                    await self._send_snapshot_push(ws, ha_session)
+                                    if hb_task is None:
+                                        hb_task = asyncio.create_task(
+                                            self._heartbeat_loop(ws, ha_session)
+                                        )
+                                elif msg_type == "auth_invalid":
+                                    _LOGGER.error(
+                                        "Sekret instancji został odrzucony lub zrotowany (%s). "
+                                        "Wygeneruj nowy kod parujący w HA Panel i zrestartuj dodatek.",
+                                        payload.get("message", "auth_invalid"),
+                                    )
+                                    backoff = MAX_BACKOFF_SECONDS
+                                elif msg_type == "rpc_request":
+                                    asyncio.create_task(
+                                        self.dispatch_rpc_and_reply(ws, ha_session, payload)
+                                    )
+                            elif msg.type in (aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.ERROR):
+                                break
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    _LOGGER.warning("Rozłączono tunel WSS (%s). Ponowna próba za %ss.", exc, backoff)
+                finally:
+                    self._session_secret = ""
+                    if hb_task is not None:
+                        hb_task.cancel()
+                        try:
+                            await hb_task
+                        except asyncio.CancelledError:
+                            pass
+
+                if self._stop_event.is_set():
+                    break
+                try:
+                    await asyncio.wait_for(
+                        self._stop_event.wait(),
+                        timeout=backoff + random.uniform(0, 1.5),
+                    )
+                except TimeoutError:
+                    pass
+                backoff = min(backoff * 2, MAX_BACKOFF_SECONDS)

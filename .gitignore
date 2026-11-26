@@ -1,0 +1,11 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+.env
+*.key
+*.pem
+*.enc
+*.log
+data/
+credentials.json

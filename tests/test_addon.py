@@ -1,0 +1,315 @@
+"""Unit tests for the HA Panel Agent Home Assistant Add-on."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import importlib.util
+import json
+import sys
+import time
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+ADDON_REPO_ROOT = Path(__file__).resolve().parents[1]
+ADDON_DIR = ADDON_REPO_ROOT / "ha_panel_agent"
+APP_ROOT = ADDON_DIR / "rootfs"
+
+# Load `ha_panel_addon` package directly from rootfs/app without installing it globally
+if "ha_panel_addon" not in sys.modules:
+    spec = importlib.util.spec_from_file_location(
+        "ha_panel_addon",
+        APP_ROOT / "app" / "__init__.py",
+        submodule_search_locations=[str(APP_ROOT / "app")],
+    )
+    assert spec is not None and spec.loader is not None
+    pkg = importlib.util.module_from_spec(spec)
+    sys.modules["ha_panel_addon"] = pkg
+    spec.loader.exec_module(pkg)
+
+from ha_panel_addon.const import ERR_PERMISSION_DENIED_LOCAL  # noqa: E402
+from ha_panel_addon.crypto import (  # noqa: E402
+    AntiReplayValidator,
+    BackupCryptoError,
+    LocalPolicyError,
+    LocalPolicyEvaluator,
+    ReplayProtectionError,
+    compute_sha256,
+    decrypt_backup_bytes,
+    derive_session_secret,
+    encrypt_backup_bytes,
+    sign_rpc_command,
+)
+from ha_panel_addon.state_store import (  # noqa: E402
+    CredentialsStore,
+    PairedCredentials,
+    hash_pairing_code,
+    load_addon_options,
+)
+
+
+def test_addon_repository_and_manifest_structure() -> None:
+    repo_yaml = (ADDON_REPO_ROOT / "repository.yaml").read_text(encoding="utf-8")
+    assert "HA Panel" in repo_yaml
+    assert "HA-Panel-adon" in repo_yaml
+
+    config_yaml = (ADDON_DIR / "config.yaml").read_text(encoding="utf-8")
+    for required_key in (
+        'slug: "ha_panel_agent"',
+        "homeassistant_api: true",
+        "hassio_api: true",
+        "read_only_mode: true",
+        "allow_service_calls: false",
+        "allow_remote_updates: false",
+        "allow_cloud_backups: false",
+        "backup_encryption_key:",
+    ):
+        assert required_key in config_yaml
+
+    assert (ADDON_DIR / "Dockerfile").is_file()
+    assert (ADDON_DIR / "build.yaml").is_file()
+    assert (ADDON_DIR / "DOCS.md").is_file()
+    assert (ADDON_DIR / "CHANGELOG.md").is_file()
+    assert (ADDON_DIR / "translations" / "pl.yaml").is_file()
+    assert (ADDON_DIR / "translations" / "en.yaml").is_file()
+    assert (ADDON_DIR / "rootfs" / "run.sh").is_file()
+
+    # Syntax-check every Python module under rootfs/app
+    for py_file in (APP_ROOT / "app").glob("*.py"):
+        compile(py_file.read_text(encoding="utf-8"), str(py_file), "exec")
+
+
+def test_crypto_hmac_anti_replay_and_backup_encryption() -> None:
+    raw_secret = "hpa_demo1234.supersecretvalue"
+    session_secret = derive_session_secret(raw_secret, "nonce-abc")
+
+    now = 1_750_000_000.0
+    validator = AntiReplayValidator(time_fn=lambda: now)
+    payload = {"domain": "light", "service": "turn_on"}
+    sig = sign_rpc_command(
+        session_secret,
+        request_id="req-1",
+        timestamp=now,
+        action="call_service",
+        payload=payload,
+    )
+
+    validator.validate(
+        session_secret=session_secret,
+        request_id="req-1",
+        timestamp=now,
+        action="call_service",
+        payload=payload,
+        signature=sig,
+    )
+
+    # Duplicate request_id rejected
+    with pytest.raises(ReplayProtectionError) as exc_dup:
+        validator.validate(
+            session_secret=session_secret,
+            request_id="req-1",
+            timestamp=now,
+            action="call_service",
+            payload=payload,
+            signature=sig,
+        )
+    assert exc_dup.value.code == "replay_duplicate_request"
+
+    # Expired timestamp (>30s) rejected
+    old_ts = now - 45
+    old_sig = sign_rpc_command(
+        session_secret,
+        request_id="req-2",
+        timestamp=old_ts,
+        action="call_service",
+        payload=payload,
+    )
+    with pytest.raises(ReplayProtectionError) as exc_exp:
+        validator.validate(
+            session_secret=session_secret,
+            request_id="req-2",
+            timestamp=old_ts,
+            action="call_service",
+            payload=payload,
+            signature=old_sig,
+        )
+    assert exc_exp.value.code == "replay_timestamp_expired"
+
+    # Client-side AES-256-GCM backup roundtrip
+    plaintext = b'{"ha_version":"2026.11.2","states":42}'
+    encrypted = encrypt_backup_bytes(plaintext, "very-strong-local-key")
+    assert encrypted.startswith(b"HAPBENC1")
+    assert decrypt_backup_bytes(encrypted, "very-strong-local-key") == plaintext
+    assert len(compute_sha256(encrypted)) == 64
+
+    with pytest.raises(BackupCryptoError):
+        decrypt_backup_bytes(encrypted, "wrong-passphrase")
+
+
+def test_local_policy_defaults_and_overrides() -> None:
+    # Default options are strictly read-only
+    default_policy = LocalPolicyEvaluator({})
+    assert default_policy.read_only_mode is True
+    with pytest.raises(LocalPolicyError) as exc:
+        default_policy.assert_allowed("call_service", {"domain": "light", "service": "turn_on"})
+    assert exc.value.code == ERR_PERMISSION_DENIED_LOCAL
+
+    with pytest.raises(LocalPolicyError):
+        default_policy.assert_allowed("create_encrypted_backup", {})
+
+    # Read-only endpoints remain allowed
+    default_policy.assert_allowed("get_states", {})
+    default_policy.assert_allowed("get_error_log", {})
+
+    # Explicitly enabled service calls + updates + backups
+    permissive = LocalPolicyEvaluator(
+        {
+            "read_only_mode": False,
+            "allow_service_calls": True,
+            "allow_remote_updates": True,
+            "allow_cloud_backups": True,
+        }
+    )
+    permissive.assert_allowed("call_service", {"domain": "light", "service": "turn_on"})
+    permissive.assert_allowed("call_service", {"domain": "update", "service": "install"})
+    permissive.assert_allowed("create_encrypted_backup", {})
+
+
+def test_credentials_store_pairing_lifecycle(tmp_path: Path) -> None:
+    opts_file = tmp_path / "options.json"
+    opts_file.write_text(json.dumps({"server_url": "https://panel.example.com"}), encoding="utf-8")
+    assert load_addon_options(opts_file)["server_url"] == "https://panel.example.com"
+
+    store = CredentialsStore(tmp_path / "credentials.json")
+    assert store.load() is None
+    assert store.should_pair(server_url="https://panel.example.com", pairing_code="ABCD-1234") is True
+
+    creds = PairedCredentials(
+        server_url="https://panel.example.com",
+        ws_path="/ws/agent",
+        instance_id="inst-1",
+        instance_name="Dom",
+        key_prefix="hpa_1234",
+        instance_secret="hpa_1234.secret",
+        last_pairing_code_sha256=hash_pairing_code("ABCD-1234"),
+    )
+    store.save(creds)
+    loaded = store.load()
+    assert loaded == creds
+
+    # Leaving the same pairing code in Add-on UI must NOT trigger re-pairing on restart
+    assert store.should_pair(server_url="https://panel.example.com", pairing_code="abcd-1234") is False
+    # Pasting a NEW pairing code (e.g. after secret rotation) DOES trigger re-pairing
+    assert store.should_pair(server_url="https://panel.example.com", pairing_code="EFGH-5678") is True
+
+
+def test_tunnel_agent_rpc_dispatch_and_backup_encryption(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    if importlib.util.find_spec("aiohttp") is None:
+        import types
+
+        fake_aiohttp = types.ModuleType("aiohttp")
+        fake_aiohttp.ClientError = Exception  # type: ignore[attr-defined]
+        fake_aiohttp.ClientTimeout = lambda **kw: kw  # type: ignore[attr-defined]
+        fake_aiohttp.ClientSession = object  # type: ignore[attr-defined]
+        fake_aiohttp.ClientWebSocketResponse = object  # type: ignore[attr-defined]
+        fake_aiohttp.TCPConnector = object  # type: ignore[attr-defined]
+        fake_aiohttp.WSMsgType = SimpleNamespace(TEXT=1, CLOSED=2, ERROR=3)  # type: ignore[attr-defined]
+        monkeypatch.setitem(sys.modules, "aiohttp", fake_aiohttp)
+
+    from ha_panel_addon.tunnel_agent import HAPanelAddonAgent, to_ws_url
+
+    assert to_ws_url("https://panel.example.com/") == "wss://panel.example.com/ws/agent"
+    assert to_ws_url("http://127.0.0.1:8000", "/ws/agent") == "ws://127.0.0.1:8000/ws/agent"
+
+    class _FakeBridge:
+        def __init__(self) -> None:
+            self.denials: list[tuple[str, str]] = []
+
+        async def get_config(self, _session: Any) -> dict[str, Any]:
+            return {"version": "2026.11.2", "location_name": "Dom Testowy"}
+
+        async def get_states(self, _session: Any) -> list[dict[str, Any]]:
+            return [{"entity_id": "light.salon", "state": "on", "attributes": {}}]
+
+        async def write_logbook_denial(self, _session: Any, method: str, reason: str) -> None:
+            self.denials.append((method, reason))
+
+    class _FakeWS:
+        def __init__(self) -> None:
+            self.sent: list[dict[str, Any]] = []
+
+        async def send_json(self, data: dict[str, Any]) -> None:
+            self.sent.append(data)
+
+    bridge = _FakeBridge()
+    ws = _FakeWS()
+    agent = HAPanelAddonAgent(
+        {
+            "read_only_mode": False,
+            "allow_service_calls": False,
+            "allow_cloud_backups": True,
+            "backup_encryption_key": "local-secret-passphrase",
+        },
+        store=CredentialsStore(tmp_path / "creds.json"),
+        bridge=bridge,  # type: ignore[arg-type]
+    )
+    agent._session_secret = derive_session_secret("hpa_test.secret", "nonce-1")
+
+    async def _run() -> None:
+        now = int(time.time())
+        # 1. Blocked service call -> LocalPolicyError + Logbook entry
+        sig_block = sign_rpc_command(
+            agent._session_secret,
+            request_id="req-block",
+            timestamp=now,
+            action="call_service",
+            payload={"domain": "light", "service": "turn_off"},
+        )
+        await agent.dispatch_rpc_and_reply(
+            ws,  # type: ignore[arg-type]
+            SimpleNamespace(),  # type: ignore[arg-type]
+            {
+                "type": "rpc_request",
+                "request_id": "req-block",
+                "timestamp": now,
+                "action": "call_service",
+                "payload": {"domain": "light", "service": "turn_off"},
+                "signature": sig_block,
+            },
+        )
+        assert ws.sent[-1]["ok"] is False
+        assert ws.sent[-1]["error"]["code"] == ERR_PERMISSION_DENIED_LOCAL
+        assert len(bridge.denials) == 1
+
+        # 2. Allowed client-side AES-256-GCM encrypted backup
+        sig_bak = sign_rpc_command(
+            agent._session_secret,
+            request_id="req-bak",
+            timestamp=now,
+            action="create_encrypted_backup",
+            payload={},
+        )
+        await agent.dispatch_rpc_and_reply(
+            ws,  # type: ignore[arg-type]
+            SimpleNamespace(),  # type: ignore[arg-type]
+            {
+                "type": "rpc_request",
+                "request_id": "req-bak",
+                "timestamp": now,
+                "action": "create_encrypted_backup",
+                "payload": {},
+                "signature": sig_bak,
+            },
+        )
+        reply = ws.sent[-1]
+        assert reply["ok"] is True
+        enc_bytes = base64.b64decode(reply["result"]["ciphertext_b64"])
+        assert compute_sha256(enc_bytes) == reply["result"]["sha256_checksum"]
+        decrypted = json.loads(decrypt_backup_bytes(enc_bytes, "local-secret-passphrase").decode("utf-8"))
+        assert decrypted["ha_version"] == "2026.11.2"
+        assert decrypted["states_count"] == 1
+
+    asyncio.run(_run())

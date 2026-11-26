@@ -1,0 +1,31 @@
+configuration:
+  server_url:
+    name: "HA Panel Server URL"
+    description: "Full HTTPS URL of your HA Panel backend (e.g. https://panel.example.com)."
+  pairing_code:
+    name: "One-time Pairing Code"
+    description: "Pairing code generated in HA Panel Portal. Required on initial setup or after secret rotation."
+  verify_ssl:
+    name: "Verify SSL Certificate"
+    description: "Keep enabled for production HTTPS servers. Disable only for local testing with self-signed certificates."
+  read_only_mode:
+    name: "Read-Only Mode (Recommended)"
+    description: "Locally blocks all remote state-changing actions (service calls, updates, cloud backups)."
+  allow_service_calls:
+    name: "Allow Service Calls & Automations"
+    description: "Requires Read-Only Mode to be disabled. Enables entity control and automation management."
+  allow_remote_updates:
+    name: "Allow Remote Updates"
+    description: "Requires Read-Only Mode to be disabled. Enables installing Home Assistant updates."
+  allow_cloud_backups:
+    name: "Allow Encrypted Cloud Backups"
+    description: "Requires Read-Only Mode to be disabled and a local backup encryption key (min. 8 chars)."
+  allow_view_logs:
+    name: "Allow Viewing System Logs"
+    description: "Allows remote reading of the Home Assistant error log tail."
+  backup_encryption_key:
+    name: "Local Backup Encryption Key (.enc)"
+    description: "Passphrase (min. 8 chars) used for client-side AES-256-GCM encryption. Never leaves your Home Assistant."
+  log_level:
+    name: "Add-on Log Level"
+    description: "Verbosity of messages printed in the Add-on Log tab."
