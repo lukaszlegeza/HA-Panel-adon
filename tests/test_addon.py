@@ -285,12 +285,20 @@ def test_local_policy_stage_b_management_commands() -> None:
     ro.assert_allowed("ws_command", {"command_type": "search/related"})
     ro.assert_allowed("ws_command", {"command_type": "config/auth/list"})
     ro.assert_allowed("ws_command", {"command_type": "backup/config/info"})
+    ro.assert_allowed("ws_command", {"command_type": "assist_pipeline/pipeline/list"})
+    ro.assert_allowed("ws_command", {"command_type": "stt/engine/list"})
+    ro.assert_allowed("ws_command", {"command_type": "tts/engine/list"})
+    ro.assert_allowed("ws_command", {"command_type": "conversation/agent/list"})
     ro.assert_allowed("ha_rest", {"method": "GET", "path": "config/automation/config/abc"})
     ro.assert_allowed("supervisor_action", {"method": "GET", "subpath": "store"})
 
     # Mutating management commands blocked in read_only_mode
     with pytest.raises(LocalPolicyError):
         ro.assert_allowed("ws_command", {"command_type": "config/area_registry/create"})
+    with pytest.raises(LocalPolicyError):
+        ro.assert_allowed("ws_command", {"command_type": "assist_pipeline/pipeline/update"})
+    with pytest.raises(LocalPolicyError):
+        ro.assert_allowed("ws_command", {"command_type": "assist_pipeline/pipeline/set_preferred"})
     with pytest.raises(LocalPolicyError):
         ro.assert_allowed("ha_rest", {"method": "POST", "path": "config/automation/config/abc"})
     with pytest.raises(LocalPolicyError):
@@ -305,6 +313,8 @@ def test_local_policy_stage_b_management_commands() -> None:
         }
     )
     rw.assert_allowed("ws_command", {"command_type": "config/area_registry/create"})
+    rw.assert_allowed("ws_command", {"command_type": "assist_pipeline/pipeline/update"})
+    rw.assert_allowed("ws_command", {"command_type": "assist_pipeline/pipeline/set_preferred"})
     rw.assert_allowed("ha_rest", {"method": "POST", "path": "config/script/config/dobranoc"})
     rw.assert_allowed("supervisor_action", {"method": "POST", "subpath": "addons/core_ssh/start"})
     # Update/install requires allow_remote_updates=True

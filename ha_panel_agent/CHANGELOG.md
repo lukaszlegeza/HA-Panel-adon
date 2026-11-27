@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.3.1
+- Rozszerzono białą listę komend WebSocket o obsługę pipeline'ów Asystenta głosowego (odczyt: `assist_pipeline/pipeline/list`, `stt/engine/list`, `tts/engine/list`, `conversation/agent/list`, `wake_word/info`; zapis: `assist_pipeline/pipeline/update`, `assist_pipeline/pipeline/set_preferred`).
+
 ## 0.3.0
 - Dodano bezpieczne, filtrowane przez lokalną politykę komendy RPC zarządzania instancją (`ws_command`, `ha_rest`, `supervisor_action`) obsługujące:
   - edycję YAML automatyzacji/skryptów/scen (`/config/{domain}/config/{id}`),
