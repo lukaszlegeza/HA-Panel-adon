@@ -214,6 +214,26 @@ class HAPanelAddonAgent:
                 ha_session,
                 str(params["automation_id"]),
             )
+        if method == "ws_command":
+            return await self.bridge.ws_command(
+                ha_session,
+                str(params["command_type"]),
+                dict(params.get("params") or {}),
+            )
+        if method == "ha_rest":
+            return await self.bridge.ha_rest(
+                ha_session,
+                str(params.get("method") or "GET"),
+                str(params["path"]),
+                params.get("json_body"),
+            )
+        if method == "supervisor_action":
+            return await self.bridge.supervisor_action(
+                ha_session,
+                str(params.get("method") or "GET"),
+                str(params["subpath"]),
+                params.get("json_body"),
+            )
         if method == "create_encrypted_backup":
             passphrase = str(self.options.get(OPT_BACKUP_ENCRYPTION_KEY) or "")
             if len(passphrase) < 8:

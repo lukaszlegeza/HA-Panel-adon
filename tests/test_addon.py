@@ -279,6 +279,44 @@ def test_ha_bridge_non_blocking_update_install_and_zones_labels_registries(
     assert reg["labels"][0]["label_id"] == "lbl_1"
 
 
+def test_local_policy_stage_b_management_commands() -> None:
+    ro = LocalPolicyEvaluator({"read_only_mode": True, "allow_service_calls": False, "allow_remote_updates": False})
+    # Read-only queries allowed even in read_only_mode
+    ro.assert_allowed("ws_command", {"command_type": "search/related"})
+    ro.assert_allowed("ws_command", {"command_type": "config/auth/list"})
+    ro.assert_allowed("ws_command", {"command_type": "backup/config/info"})
+    ro.assert_allowed("ha_rest", {"method": "GET", "path": "config/automation/config/abc"})
+    ro.assert_allowed("supervisor_action", {"method": "GET", "subpath": "store"})
+
+    # Mutating management commands blocked in read_only_mode
+    with pytest.raises(LocalPolicyError):
+        ro.assert_allowed("ws_command", {"command_type": "config/area_registry/create"})
+    with pytest.raises(LocalPolicyError):
+        ro.assert_allowed("ha_rest", {"method": "POST", "path": "config/automation/config/abc"})
+    with pytest.raises(LocalPolicyError):
+        ro.assert_allowed("supervisor_action", {"method": "POST", "subpath": "addons/core_ssh/start"})
+
+    # Disallowed/unknown WS commands and arbitrary REST paths rejected even when permissive
+    rw = LocalPolicyEvaluator(
+        {
+            "read_only_mode": False,
+            "allow_service_calls": True,
+            "allow_remote_updates": False,
+        }
+    )
+    rw.assert_allowed("ws_command", {"command_type": "config/area_registry/create"})
+    rw.assert_allowed("ha_rest", {"method": "POST", "path": "config/script/config/dobranoc"})
+    rw.assert_allowed("supervisor_action", {"method": "POST", "subpath": "addons/core_ssh/start"})
+    # Update/install requires allow_remote_updates=True
+    with pytest.raises(LocalPolicyError):
+        rw.assert_allowed("supervisor_action", {"method": "POST", "subpath": "store/addons/a0d7b954_nodered/install"})
+    # Arbitrary non-whitelisted command/path rejected
+    with pytest.raises(LocalPolicyError):
+        rw.assert_allowed("ws_command", {"command_type": "system_log/clear"})
+    with pytest.raises(LocalPolicyError):
+        rw.assert_allowed("ha_rest", {"method": "POST", "path": "services/homeassistant/stop"})
+
+
 def test_credentials_store_pairing_lifecycle(tmp_path: Path) -> None:
     opts_file = tmp_path / "options.json"
     opts_file.write_text(json.dumps({"server_url": "https://panel.example.com"}), encoding="utf-8")

@@ -409,3 +409,68 @@ class HomeAssistantBridge:
             )
         except Exception:
             _LOGGER.warning("HA Panel Agent blocked '%s': %s", method, reason)
+
+    async def ws_command(
+        self,
+        session: aiohttp.ClientSession,
+        command_type: str,
+        params: dict[str, Any] | None = None,
+    ) -> Any:
+        results = await self._ws_batch(session, [(command_type, dict(params or {}))])
+        return results[0] if results else None
+
+    async def ha_rest(
+        self,
+        session: aiohttp.ClientSession,
+        method: str,
+        path: str,
+        json_body: dict[str, Any] | None = None,
+    ) -> Any:
+        clean = path.lstrip("/")
+        if clean.startswith("api/"):
+            clean = clean.removeprefix("api/")
+        return await self._rest_json(
+            session,
+            method.upper(),
+            f"/{clean}",
+            json_body=json_body,
+        )
+
+    async def supervisor_action(
+        self,
+        session: aiohttp.ClientSession,
+        method: str,
+        subpath: str,
+        json_body: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        if not self._token:
+            return {"data": None, "reason": "unavailable"}
+        clean = subpath.lstrip("/")
+        http_method = method.upper()
+        if http_method == "GET":
+            return await self.get_supervisor_endpoint(session, clean)
+        url = f"{self._supervisor_url}/{clean}"
+        is_long = clean.endswith("/update") or clean.endswith("/install") or clean.endswith("/uninstall")
+        timeout = aiohttp.ClientTimeout(total=600.0 if is_long else 60.0)
+        try:
+            async with session.request(
+                http_method,
+                url,
+                headers=self._headers(),
+                json=json_body,
+                timeout=timeout,
+            ) as resp:
+                if resp.status in (401, 403):
+                    raise HABridgeError("auth_error", "Supervisor odrzucił uprawnienia dla tej operacji dodatku.")
+                if resp.status >= 400:
+                    body = await resp.text()
+                    raise HABridgeError("api_error", f"Supervisor API HTTP {resp.status}: {body[:300]}")
+                if resp.content_type == "application/json":
+                    raw = await resp.json()
+                    data = raw.get("data") if isinstance(raw, dict) and "data" in raw else raw
+                    return {"data": data, "reason": None}
+                return {"data": {"ok": True}, "reason": None}
+        except HABridgeError:
+            raise
+        except (aiohttp.ClientError, TimeoutError) as exc:
+            raise HABridgeError("connection_error", f"Błąd Supervisor API: {exc}") from exc

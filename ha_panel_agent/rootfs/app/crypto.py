@@ -6,6 +6,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import time
 from collections.abc import Callable
 from typing import Any
@@ -257,6 +258,96 @@ class LocalPolicyEvaluator:
                 raise LocalPolicyError("Podgląd logów został zablokowany lokalnie.")
             if allowed_actions is not None and "view_logs" not in allowed_actions:
                 raise LocalPolicyError("Brak uprawnienia 'view_logs'.", code="permission_denied")
+
+        elif method == "ws_command":
+            cmd_type = str(p.get("command_type") or "")
+            read_only_cmds = {
+                "search/related",
+                "config/auth/list",
+                "backup/config/info",
+                "backup/agents/info",
+                "config/area_registry/list",
+                "config/entity_registry/list",
+                "zone/list",
+                "config/label_registry/list",
+            }
+            write_cmds = {
+                "config/area_registry/create",
+                "config/area_registry/update",
+                "config/area_registry/delete",
+                "config/entity_registry/update",
+                "config/auth/create",
+                "config/auth/update",
+                "config/auth/delete",
+                "config/auth_provider/homeassistant/create",
+                "config/auth_provider/homeassistant/admin_change_password",
+                "backup/config/update",
+            }
+            if cmd_type in read_only_cmds:
+                return
+            if cmd_type not in write_cmds:
+                raise LocalPolicyError(f"Komenda WebSocket '{cmd_type}' nie jest dozwolona przez agenta.")
+            if self.read_only_mode or not self.allow_service_calls:
+                raise LocalPolicyError(
+                    "Operacja zarządzania HA wymaga wyłączenia read_only_mode oraz włączenia allow_service_calls."
+                )
+            if allowed_actions is not None and "control_entities" not in allowed_actions:
+                raise LocalPolicyError("Brak uprawnienia 'control_entities'.", code="permission_denied")
+
+        elif method == "ha_rest":
+            http_method = str(p.get("method") or "GET").upper()
+            path = str(p.get("path") or "").lstrip("/")
+            allowed_prefixes = (
+                "config/automation/config/",
+                "config/script/config/",
+                "config/scene/config/",
+            )
+            if not any(path.startswith(pref) for pref in allowed_prefixes):
+                raise LocalPolicyError(f"Ścieżka REST HA '{path}' nie jest dozwolona przez agenta.")
+            if http_method == "GET":
+                return
+            if self.read_only_mode or not self.allow_service_calls:
+                raise LocalPolicyError(
+                    "Edycja konfiguracji YAML wymaga wyłączenia read_only_mode oraz włączenia allow_service_calls."
+                )
+            if allowed_actions is not None and "manage_automations" not in allowed_actions:
+                raise LocalPolicyError("Brak uprawnienia 'manage_automations'.", code="permission_denied")
+
+        elif method == "supervisor_action":
+            http_method = str(p.get("method") or "GET").upper()
+            subpath = str(p.get("subpath") or "").lstrip("/")
+            if http_method == "GET":
+                if subpath not in ("addons", "store") and not _SUPERVISOR_READ_RE.fullmatch(subpath):
+                    raise LocalPolicyError(f"Ścieżka Supervisor '{subpath}' nie jest dozwolona przez agenta.")
+                return
+            if http_method != "POST" or not _SUPERVISOR_WRITE_RE.fullmatch(subpath):
+                raise LocalPolicyError(f"Akcja Supervisor '{http_method} {subpath}' nie jest dozwolona przez agenta.")
+            if self.read_only_mode:
+                raise LocalPolicyError(
+                    "Instancja działa w lokalnym trybie tylko do odczytu (read_only_mode=True)."
+                )
+            is_update_or_install = subpath.endswith("/update") or subpath.endswith("/install")
+            if is_update_or_install:
+                if not self.allow_remote_updates:
+                    raise LocalPolicyError(
+                        "Instalacja i aktualizacja dodatków wymaga allow_remote_updates=True."
+                    )
+                if allowed_actions is not None and "install_updates" not in allowed_actions:
+                    raise LocalPolicyError("Brak uprawnienia 'install_updates'.", code="permission_denied")
+            else:
+                if not self.allow_service_calls:
+                    raise LocalPolicyError(
+                        "Zarządzanie dodatkami Supervisor wymaga allow_service_calls=True."
+                    )
+                if allowed_actions is not None and "control_entities" not in allowed_actions:
+                    raise LocalPolicyError("Brak uprawnienia 'control_entities'.", code="permission_denied")
+
+
+_SUPERVISOR_READ_RE = re.compile(r"(store/)?addons/[a-z0-9_\-]{1,64}/info")
+_SUPERVISOR_WRITE_RE = re.compile(
+    r"addons/[a-z0-9_\-]{1,64}/(start|stop|restart|update|install|uninstall)"
+    r"|store/addons/[a-z0-9_\-]{1,64}/install"
+)
 
 
 def _derive_aes256_key(passphrase: str, salt: bytes) -> bytes:

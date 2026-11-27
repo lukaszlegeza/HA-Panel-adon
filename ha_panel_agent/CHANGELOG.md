@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.0
+- Dodano bezpieczne, filtrowane przez lokalną politykę komendy RPC zarządzania instancją (`ws_command`, `ha_rest`, `supervisor_action`) obsługujące:
+  - edycję YAML automatyzacji/skryptów/scen (`/config/{domain}/config/{id}`),
+  - CRUD obszarów (`config/area_registry/*`),
+  - edycję encji oraz sprawdzanie powiązań (`config/entity_registry/update`, `search/related`),
+  - zarządzanie dodatkami Supervisor (`/store`, `/addons/<slug>/start|stop|restart|update|install|uninstall`),
+  - zarządzanie użytkownikami HA (`config/auth/*`, `config/auth_provider/homeassistant/*`),
+  - konfigurację kopii zapasowych (`backup/config/*`, `backup/agents/info`).
+
 ## 0.2.1
 - Naprawiono zdalne aktualizacje (`update.install`) na Home Assistant OS: nieblokujące wyzwalanie długotrwałych aktualizacji Core/OS/Add-ons (bez fałszywego timeoutu po 15s) z natychmiastowym raportowaniem błędów walidacji/autoryzacji.
 - Lokalna kopia zapasowa przed aktualizacją (`update.install` z `backup: true`) wymaga teraz wyłącznie `read_only_mode: false` oraz `allow_remote_updates: true` (flaga `allow_cloud_backups` dotyczy wyłącznie eksportu zaszyfrowanych kopii poza HA).
