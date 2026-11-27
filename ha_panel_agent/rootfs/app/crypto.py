@@ -219,10 +219,6 @@ class LocalPolicyEvaluator:
                     raise LocalPolicyError(
                         "Zdalne aktualizacje są zablokowane lokalnie (allow_remote_updates=False)."
                     )
-                if service == "install" and service_data.get("backup") and not self.allow_cloud_backups:
-                    raise LocalPolicyError(
-                        "Tworzenie kopii zapasowych jest zablokowane lokalnie (allow_cloud_backups=False)."
-                    )
                 if allowed_actions is not None and "install_updates" not in allowed_actions:
                     raise LocalPolicyError("Brak uprawnienia 'install_updates'.", code="permission_denied")
             elif domain == "automation":

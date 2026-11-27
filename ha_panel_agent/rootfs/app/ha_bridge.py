@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 from typing import Any
@@ -68,6 +69,7 @@ class HomeAssistantBridge:
             supervisor_url or os.environ.get("SUPERVISOR_URL") or DEFAULT_SUPERVISOR_URL
         ).rstrip("/")
         self._timeout = aiohttp.ClientTimeout(total=timeout_seconds)
+        self._bg_tasks: set[asyncio.Task[Any]] = set()
 
     def _headers(self) -> dict[str, str]:
         return {
@@ -83,6 +85,7 @@ class HomeAssistantBridge:
         *,
         json_body: dict[str, Any] | None = None,
         optional: bool = False,
+        timeout: aiohttp.ClientTimeout | None = None,
     ) -> Any:
         url = f"{self._core_api_url}/{path.lstrip('/')}"
         try:
@@ -91,7 +94,7 @@ class HomeAssistantBridge:
                 url,
                 headers=self._headers(),
                 json=json_body,
-                timeout=self._timeout,
+                timeout=timeout or self._timeout,
             ) as resp:
                 if resp.status in (401, 403):
                     raise HABridgeError("auth_error", "Home Assistant Core odrzucił SUPERVISOR_TOKEN.")
@@ -249,6 +252,10 @@ class HomeAssistantBridge:
             cmd_map.append(
                 ("automation_categories", "config/category_registry/list", {"scope": "automation"})
             )
+        if params.get("include_zones"):
+            cmd_map.append(("zones", "zone/list", {}))
+        if params.get("include_labels"):
+            cmd_map.append(("labels", "config/label_registry/list", {}))
         if not cmd_map:
             return {}
         results = await self._ws_batch(
@@ -284,13 +291,76 @@ class HomeAssistantBridge:
         service: str,
         service_data: dict[str, Any] | None = None,
     ) -> list[dict[str, Any]]:
+        payload = service_data or {}
+        if domain == "update" and service == "install":
+            return await self._trigger_update_install(session, payload)
         res = await self._rest_json(
             session,
             "POST",
             f"/services/{domain}/{service}",
-            json_body=service_data or {},
+            json_body=payload,
         )
         return res if isinstance(res, list) else []
+
+    async def _trigger_update_install(
+        self,
+        session: aiohttp.ClientSession,
+        service_data: dict[str, Any],
+        *,
+        ack_wait_seconds: float = 4.0,
+    ) -> list[dict[str, Any]]:
+        """Trigger HA `update.install` without failing on the 15s RPC timeout.
+
+        HA Core's REST `/services/update/install` blocks until backup + download + install finish
+        (often 1–10 minutes on HAOS). We wait briefly to catch immediate validation/auth errors,
+        then acknowledge as in-progress while the installation task finishes in the background.
+        """
+        long_timeout = aiohttp.ClientTimeout(total=600.0)
+        entity_id = str(service_data.get("entity_id") or "")
+
+        async def _run_install() -> Any:
+            return await self._rest_json(
+                session,
+                "POST",
+                "/services/update/install",
+                json_body=service_data,
+                timeout=long_timeout,
+            )
+
+        task: asyncio.Task[Any] = asyncio.create_task(_run_install())
+        self._bg_tasks.add(task)
+
+        def _on_done(t: asyncio.Task[Any]) -> None:
+            self._bg_tasks.discard(t)
+            if t.cancelled():
+                return
+            exc = t.exception()
+            if exc is not None:
+                _LOGGER.warning("Tło update.install dla '%s' zakończone błędem: %s", entity_id, exc)
+
+        task.add_done_callback(_on_done)
+
+        done, _ = await asyncio.wait({task}, timeout=ack_wait_seconds)
+        if task in done:
+            res = task.result()
+            return res if isinstance(res, list) else []
+
+        # Still running after ack_wait_seconds -> HAOS is actively backing up / downloading / installing
+        current_state: dict[str, Any] = {}
+        if entity_id:
+            try:
+                current_state = await self.get_state(session, entity_id)
+            except Exception:
+                current_state = {}
+        attrs = dict(current_state.get("attributes") or {})
+        attrs["in_progress"] = True
+        return [
+            {
+                "entity_id": entity_id,
+                "state": current_state.get("state", "on"),
+                "attributes": attrs,
+            }
+        ]
 
     async def get_automation_details(
         self,

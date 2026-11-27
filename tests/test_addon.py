@@ -177,6 +177,107 @@ def test_local_policy_defaults_and_overrides() -> None:
     permissive.assert_allowed("call_service", {"domain": "update", "service": "install"})
     permissive.assert_allowed("create_encrypted_backup", {})
 
+    # Local HA backup during update.install does NOT require allow_cloud_backups
+    updates_only = LocalPolicyEvaluator(
+        {
+            "read_only_mode": False,
+            "allow_service_calls": False,
+            "allow_remote_updates": True,
+            "allow_cloud_backups": False,
+        }
+    )
+    updates_only.assert_allowed(
+        "call_service",
+        {
+            "domain": "update",
+            "service": "install",
+            "service_data": {"entity_id": "update.home_assistant_core_update", "backup": True},
+        },
+    )
+    with pytest.raises(LocalPolicyError):
+        updates_only.assert_allowed("create_encrypted_backup", {})
+
+
+def test_ha_bridge_non_blocking_update_install_and_zones_labels_registries(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    if importlib.util.find_spec("aiohttp") is None:
+        import types
+
+        fake_aiohttp = types.ModuleType("aiohttp")
+        fake_aiohttp.ClientError = Exception  # type: ignore[attr-defined]
+        fake_aiohttp.ClientTimeout = lambda **kw: kw  # type: ignore[attr-defined]
+        fake_aiohttp.ClientSession = object  # type: ignore[attr-defined]
+        monkeypatch.setitem(sys.modules, "aiohttp", fake_aiohttp)
+
+    from ha_panel_addon.ha_bridge import HABridgeError, HomeAssistantBridge
+
+    bridge = HomeAssistantBridge(token="sup-token")
+
+    # 1. Slow update.install returns accepted in_progress without waiting for full install
+    async def _slow_rest_json(_session: Any, _method: str, _path: str, **_kwargs: Any) -> Any:
+        await asyncio.sleep(0.25)
+        return []
+
+    async def _fake_get_state(_session: Any, entity_id: str) -> dict[str, Any]:
+        return {"entity_id": entity_id, "state": "on", "attributes": {"in_progress": True}}
+
+    monkeypatch.setattr(bridge, "_rest_json", _slow_rest_json)
+    monkeypatch.setattr(bridge, "get_state", _fake_get_state)
+
+    async def _run_slow() -> list[dict[str, Any]]:
+        res = await bridge._trigger_update_install(
+            SimpleNamespace(),  # type: ignore[arg-type]
+            {"entity_id": "update.core", "backup": True},
+            ack_wait_seconds=0.05,
+        )
+        # Drain background tasks cleanly
+        if bridge._bg_tasks:
+            await asyncio.gather(*list(bridge._bg_tasks), return_exceptions=True)
+        return res
+
+    slow_res = asyncio.run(_run_slow())
+    assert len(slow_res) == 1
+    assert slow_res[0]["entity_id"] == "update.core"
+    assert slow_res[0]["attributes"]["in_progress"] is True
+
+    # 2. Immediate HTTP error during update.install propagates as HABridgeError
+    async def _failing_rest_json(_session: Any, _method: str, _path: str, **_kwargs: Any) -> Any:
+        raise HABridgeError("api_error", "HA Core API HTTP 400: invalid entity")
+
+    monkeypatch.setattr(bridge, "_rest_json", _failing_rest_json)
+
+    with pytest.raises(HABridgeError, match="HTTP 400"):
+        asyncio.run(
+            bridge._trigger_update_install(
+                SimpleNamespace(),  # type: ignore[arg-type]
+                {"entity_id": "update.invalid"},
+                ack_wait_seconds=0.5,
+            )
+        )
+
+    # 3. get_registries requests zone/list and config/label_registry/list
+    captured_cmds: list[tuple[str, dict[str, Any]]] = []
+
+    async def _fake_ws_batch(
+        _session: Any,
+        commands: list[tuple[str, dict[str, Any]]],
+        **_kwargs: Any,
+    ) -> list[Any]:
+        captured_cmds.extend(commands)
+        return [[{"id": "home", "name": "Dom"}], [{"label_id": "lbl_1", "name": "Krytyczne"}]]
+
+    monkeypatch.setattr(bridge, "_ws_batch", _fake_ws_batch)
+    reg = asyncio.run(
+        bridge.get_registries(
+            SimpleNamespace(),  # type: ignore[arg-type]
+            {"include_zones": True, "include_labels": True},
+        )
+    )
+    assert [c[0] for c in captured_cmds] == ["zone/list", "config/label_registry/list"]
+    assert reg["zones"][0]["id"] == "home"
+    assert reg["labels"][0]["label_id"] == "lbl_1"
+
 
 def test_credentials_store_pairing_lifecycle(tmp_path: Path) -> None:
     opts_file = tmp_path / "options.json"

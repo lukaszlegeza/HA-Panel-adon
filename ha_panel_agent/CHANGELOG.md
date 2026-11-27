@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.1
+- Naprawiono zdalne aktualizacje (`update.install`) na Home Assistant OS: nieblokujące wyzwalanie długotrwałych aktualizacji Core/OS/Add-ons (bez fałszywego timeoutu po 15s) z natychmiastowym raportowaniem błędów walidacji/autoryzacji.
+- Lokalna kopia zapasowa przed aktualizacją (`update.install` z `backup: true`) wymaga teraz wyłącznie `read_only_mode: false` oraz `allow_remote_updates: true` (flaga `allow_cloud_backups` dotyczy wyłącznie eksportu zaszyfrowanych kopii poza HA).
+- Dodano pobieranie rejestrów stref (`zone/list`) oraz etykiet (`config/label_registry/list`) w `get_registries`.
+
 ## 0.2.0
 - Pierwsze wydanie dodatku **HA Panel Agent** dla Home Assistant OS / Supervised.
 - Wychodzący tunel WSS z automatycznym wznawianiem (exponential backoff) i heartbeatem.

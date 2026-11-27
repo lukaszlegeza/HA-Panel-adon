@@ -1,5 +1,5 @@
 name: "HA Panel Agent"
-version: "0.2.0"
+version: "0.2.1"
 slug: "ha_panel_agent"
 description: "Bezpieczny agent tunelu WSS (Defense in Depth) łączący Home Assistant z platformą HA Panel bez otwierania portów."
 url: "https://github.com/lukaszlegeza/HA-Panel-adon/tree/main/ha_panel_agent"
