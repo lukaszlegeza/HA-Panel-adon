@@ -275,6 +275,10 @@ class LocalPolicyEvaluator:
                 "tts/engine/list",
                 "conversation/agent/list",
                 "wake_word/info",
+                "trace/list",
+                "trace/get",
+                "lovelace/dashboards/list",
+                "lovelace/config",
             }
             write_cmds = {
                 "config/area_registry/create",
@@ -287,7 +291,9 @@ class LocalPolicyEvaluator:
                 "config/auth_provider/homeassistant/create",
                 "config/auth_provider/homeassistant/admin_change_password",
                 "backup/config/update",
+                "assist_pipeline/pipeline/create",
                 "assist_pipeline/pipeline/update",
+                "assist_pipeline/pipeline/delete",
                 "assist_pipeline/pipeline/set_preferred",
             }
             if cmd_type in read_only_cmds:
