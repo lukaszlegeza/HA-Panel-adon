@@ -14,13 +14,12 @@ Lekki agent uruchamiany jako dodatek Home Assistant OS, który zestawia wychodz�
 
 ## Instalacja w Home Assistant OS / Supervised
 
-1. W Home Assistant otwórz: **Ustawienia → Dodatki → Sklep z dodatkami**.
+1. W Home Assistant otwórz: **Ustawienia → Aplikacje → Sklep z aplikacjami** (w starszych wersjach: Dodatki).
 2. Kliknij menu **`⋮`** w prawym górnym rogu i wybierz **Repozytoria**.
 3. Dodaj adres repozytorium:
    ```text
    https://github.com/lukaszlegeza/HA-Panel-adon
    ```
-   *(Uwaga: jeśli repozytorium jest prywatne, upewnij się, że udostępnisz je publicznie przed instalacją z poziomu HA OS lub skonfigurujesz dostęp tokenem).*
 4. Odśwież sklep z dodatkami, znajdź **HA Panel Agent** i kliknij **Zainstaluj**.
 5. W zakładce **Konfiguracja** wpisz adres serwera (`server_url`) oraz jednorazowy kod parujący (`pairing_code`) wygenerowany w Portalu Klienta HA Panel.
 6. Zapisz konfigurację i uruchom dodatek.

@@ -1,5 +1,7 @@
-ARG BUILD_FROM=ghcr.io/home-assistant/amd64-base-python:3.12-alpine3.20
-FROM ${BUILD_FROM}
+FROM ghcr.io/home-assistant/base-python:3.13-alpine3.22
+
+LABEL org.opencontainers.image.title="HA Panel Agent" \
+      org.opencontainers.image.source="https://github.com/lukaszlegeza/HA-Panel-adon"
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \

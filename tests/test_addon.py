@@ -70,7 +70,7 @@ def test_addon_repository_and_manifest_structure() -> None:
         assert required_key in config_yaml
 
     assert (ADDON_DIR / "Dockerfile").is_file()
-    assert (ADDON_DIR / "build.yaml").is_file()
+    assert not (ADDON_DIR / "build.yaml").exists()
     assert (ADDON_DIR / "DOCS.md").is_file()
     assert (ADDON_DIR / "CHANGELOG.md").is_file()
     assert (ADDON_DIR / "translations" / "pl.yaml").is_file()
@@ -462,3 +462,23 @@ def test_tunnel_agent_rpc_dispatch_and_backup_encryption(tmp_path: Path, monkeyp
         assert decrypted["states_count"] == 1
 
     asyncio.run(_run())
+
+
+def test_version_matches_config_and_run_script_loads_container_env() -> None:
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1] / "ha_panel_agent"
+    version = next(
+        line.split('"')[1]
+        for line in (root / "config.yaml").read_text(encoding="utf-8").splitlines()
+        if line.startswith("version:")
+    )
+    assert f'ADDON_VERSION = "{version}"' in (root / "rootfs" / "app" / "const.py").read_text(encoding="utf-8")
+    assert (root / "rootfs" / "run.sh").read_bytes().startswith(b"#!/usr/bin/with-contenv sh" + bytes([10]))
+    # Every Dockerfile line must start a known instruction unless it continues the previous one
+    continued = False
+    for line in (root / "Dockerfile").read_text(encoding="utf-8").splitlines():
+        if line.strip() and not continued and not line.startswith("#"):
+            assert line.split()[0] in {"FROM", "LABEL", "ENV", "WORKDIR", "COPY", "RUN", "CMD", "ARG"}, line
+        continued = line.rstrip().endswith(chr(92))
+

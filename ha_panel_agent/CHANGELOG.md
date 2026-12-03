@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.3
+- Skrypt startowy ładuje zmienne kontenera (`with-contenv`), aby agent na pewno otrzymał `SUPERVISOR_TOKEN`.
+- Nowy obraz bazowy `base-python:3.13-alpine3.22`; usunięto przestarzały `build.yaml`.
+- Obsługiwane architektury: `aarch64` i `amd64` (32-bitowe usunięte).
+- Agent zgłasza panelowi właściwy numer wersji.
+
+## 0.3.2
+- Dozwolone komendy WebSocket dla dashboardów Lovelace, śladów automatyzacji oraz tworzenia i usuwania pipeline'ów Asystenta.
+
 ## 0.3.1
 - Rozszerzono białą listę komend WebSocket o obsługę pipeline'ów Asystenta głosowego (odczyt: `assist_pipeline/pipeline/list`, `stt/engine/list`, `tts/engine/list`, `conversation/agent/list`, `wake_word/info`; zapis: `assist_pipeline/pipeline/update`, `assist_pipeline/pipeline/set_preferred`).
 
