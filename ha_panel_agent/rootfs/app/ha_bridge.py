@@ -219,19 +219,32 @@ class HomeAssistantBridge:
         subpath: str,
     ) -> dict[str, Any]:
         if not self._token:
-            return {"data": None, "reason": "unavailable"}
+            _LOGGER.warning("Supervisor API niedostępne dla '%s': brak SUPERVISOR_TOKEN.", subpath)
+            return {"data": None, "reason": "missing_supervisor_token"}
         clean = subpath.lstrip("/")
         url = f"{self._supervisor_url}/{clean}"
+        req_timeout = (
+            aiohttp.ClientTimeout(total=35.0)
+            if clean == "store" or clean.startswith("store/")
+            else aiohttp.ClientTimeout(total=20.0)
+        )
         try:
-            async with session.get(url, headers=self._headers(), timeout=self._timeout) as resp:
+            async with session.get(url, headers=self._headers(), timeout=req_timeout) as resp:
                 if resp.status in (401, 403):
+                    _LOGGER.warning("Supervisor API '%s' zwrócił HTTP %s (forbidden).", clean, resp.status)
                     return {"data": None, "reason": "forbidden"}
                 if resp.status >= 400:
-                    return {"data": None, "reason": "unavailable"}
+                    body = await resp.text()
+                    _LOGGER.warning("Supervisor API '%s' zwrócił HTTP %s: %s", clean, resp.status, body[:200])
+                    return {"data": None, "reason": f"http_{resp.status}"}
                 raw = await resp.json()
                 data = raw.get("data") if isinstance(raw, dict) and "data" in raw else raw
                 return {"data": data, "reason": None}
-        except Exception:
+        except TimeoutError:
+            _LOGGER.warning("Timeout Supervisor API dla '%s'.", clean)
+            return {"data": None, "reason": "timeout"}
+        except Exception as exc:
+            _LOGGER.warning("Błąd Supervisor API dla '%s': %s", clean, exc)
             return {"data": None, "reason": "unavailable"}
 
     async def get_registries(

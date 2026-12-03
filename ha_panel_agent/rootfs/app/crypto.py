@@ -295,6 +295,9 @@ class LocalPolicyEvaluator:
                 "assist_pipeline/pipeline/update",
                 "assist_pipeline/pipeline/delete",
                 "assist_pipeline/pipeline/set_preferred",
+                "config_entries/update",
+                "config_entries/disable",
+                "lovelace/config/save",
             }
             if cmd_type in read_only_cmds:
                 return
@@ -310,27 +313,40 @@ class LocalPolicyEvaluator:
         elif method == "ha_rest":
             http_method = str(p.get("method") or "GET").upper()
             path = str(p.get("path") or "").lstrip("/")
-            allowed_prefixes = (
+            yaml_prefixes = (
                 "config/automation/config/",
                 "config/script/config/",
                 "config/scene/config/",
             )
-            if not any(path.startswith(pref) for pref in allowed_prefixes):
+            config_entry_prefixes = (
+                "config/config_entries/options/flow",
+                "config/config_entries/entry/",
+            )
+            is_yaml_path = any(path.startswith(pref) for pref in yaml_prefixes)
+            is_config_entry_path = any(path.startswith(pref) for pref in config_entry_prefixes)
+            if not is_yaml_path and not is_config_entry_path:
                 raise LocalPolicyError(f"Ścieżka REST HA '{path}' nie jest dozwolona przez agenta.")
             if http_method == "GET":
                 return
             if self.read_only_mode or not self.allow_service_calls:
                 raise LocalPolicyError(
-                    "Edycja konfiguracji YAML wymaga wyłączenia read_only_mode oraz włączenia allow_service_calls."
+                    "Operacja konfiguracji HA wymaga wyłączenia read_only_mode oraz włączenia allow_service_calls."
                 )
-            if allowed_actions is not None and "manage_automations" not in allowed_actions:
-                raise LocalPolicyError("Brak uprawnienia 'manage_automations'.", code="permission_denied")
+            if is_yaml_path:
+                if allowed_actions is not None and "manage_automations" not in allowed_actions:
+                    raise LocalPolicyError("Brak uprawnienia 'manage_automations'.", code="permission_denied")
+            elif is_config_entry_path:
+                if allowed_actions is not None and "control_entities" not in allowed_actions:
+                    raise LocalPolicyError("Brak uprawnienia 'control_entities'.", code="permission_denied")
 
         elif method == "supervisor_action":
             http_method = str(p.get("method") or "GET").upper()
             subpath = str(p.get("subpath") or "").lstrip("/")
             if http_method == "GET":
-                if subpath not in ("addons", "store") and not _SUPERVISOR_READ_RE.fullmatch(subpath):
+                if (
+                    subpath not in ("addons", "store", "supervisor/info", "core/info", "os/info", "host/info")
+                    and not _SUPERVISOR_READ_RE.fullmatch(subpath)
+                ):
                     raise LocalPolicyError(f"Ścieżka Supervisor '{subpath}' nie jest dozwolona przez agenta.")
                 return
             if http_method != "POST" or not _SUPERVISOR_WRITE_RE.fullmatch(subpath):
@@ -356,10 +372,10 @@ class LocalPolicyEvaluator:
                     raise LocalPolicyError("Brak uprawnienia 'control_entities'.", code="permission_denied")
 
 
-_SUPERVISOR_READ_RE = re.compile(r"(store/)?addons/[a-z0-9_\-]{1,64}/info")
+_SUPERVISOR_READ_RE = re.compile(r"(store/)?addons/[a-zA-Z0-9._\-]{1,128}/info")
 _SUPERVISOR_WRITE_RE = re.compile(
-    r"addons/[a-z0-9_\-]{1,64}/(start|stop|restart|update|install|uninstall)"
-    r"|store/addons/[a-z0-9_\-]{1,64}/install"
+    r"addons/[a-zA-Z0-9._\-]{1,128}/(start|stop|restart|update|install|uninstall)"
+    r"|store/addons/[a-zA-Z0-9._\-]{1,128}/install"
 )
 
 

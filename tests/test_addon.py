@@ -482,3 +482,61 @@ def test_version_matches_config_and_run_script_loads_container_env() -> None:
             assert line.split()[0] in {"FROM", "LABEL", "ENV", "WORKDIR", "COPY", "RUN", "CMD", "ARG"}, line
         continued = line.rstrip().endswith(chr(92))
 
+
+def test_local_policy_allows_integration_config_lovelace_save_and_supervisor_info() -> None:
+    policy_rw = LocalPolicyEvaluator(
+        {
+            "read_only_mode": False,
+            "allow_service_calls": True,
+            "allow_remote_updates": True,
+            "allow_cloud_backups": False,
+            "allow_view_logs": True,
+        }
+    )
+    # Integration Options Flow & entry update
+    policy_rw.assert_allowed(
+        "ha_rest",
+        {"method": "POST", "path": "config/config_entries/options/flow"},
+        allowed_actions=["control_entities"],
+    )
+    policy_rw.assert_allowed(
+        "ws_command",
+        {"command_type": "config_entries/update"},
+        allowed_actions=["control_entities"],
+    )
+    policy_rw.assert_allowed(
+        "ws_command",
+        {"command_type": "config_entries/disable"},
+        allowed_actions=["control_entities"],
+    )
+    # Lovelace save for automatic entity_id propagation
+    policy_rw.assert_allowed(
+        "ws_command",
+        {"command_type": "lovelace/config/save"},
+        allowed_actions=["control_entities"],
+    )
+    # Supervisor info endpoints & dotted/uppercase slugs
+    for subpath in ("addons", "store", "supervisor/info", "core/info", "os/info", "host/info"):
+        policy_rw.assert_allowed("supervisor_action", {"method": "GET", "subpath": subpath})
+    policy_rw.assert_allowed(
+        "supervisor_action",
+        {"method": "POST", "subpath": "addons/custom.MyAddon-v2/restart"},
+        allowed_actions=["control_entities"],
+    )
+
+    # Read-only mode must still block writes
+    policy_ro = LocalPolicyEvaluator({"read_only_mode": True, "allow_service_calls": True})
+    with pytest.raises(LocalPolicyError):
+        policy_ro.assert_allowed(
+            "ha_rest",
+            {"method": "POST", "path": "config/config_entries/options/flow"},
+            allowed_actions=["control_entities"],
+        )
+    with pytest.raises(LocalPolicyError):
+        policy_ro.assert_allowed(
+            "ws_command",
+            {"command_type": "lovelace/config/save"},
+            allowed_actions=["control_entities"],
+        )
+
+
