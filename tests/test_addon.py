@@ -198,17 +198,43 @@ def test_local_policy_defaults_and_overrides() -> None:
         updates_only.assert_allowed("create_encrypted_backup", {})
 
 
-def test_ha_bridge_non_blocking_update_install_and_zones_labels_registries(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def _ensure_aiohttp_stub(monkeypatch: pytest.MonkeyPatch) -> None:
     if importlib.util.find_spec("aiohttp") is None:
         import types
+
+        class _FakeFormData:
+            def __init__(self) -> None:
+                self.fields: list[tuple[str, bytes, str | None, str | None]] = []
+
+            def add_field(
+                self,
+                name: str,
+                value: bytes,
+                *,
+                filename: str | None = None,
+                content_type: str | None = None,
+            ) -> None:
+                self.fields.append((name, value, filename, content_type))
 
         fake_aiohttp = types.ModuleType("aiohttp")
         fake_aiohttp.ClientError = Exception  # type: ignore[attr-defined]
         fake_aiohttp.ClientTimeout = lambda **kw: kw  # type: ignore[attr-defined]
         fake_aiohttp.ClientSession = object  # type: ignore[attr-defined]
+        fake_aiohttp.ClientWebSocketResponse = object  # type: ignore[attr-defined]
+        fake_aiohttp.TCPConnector = object  # type: ignore[attr-defined]
+        fake_aiohttp.FormData = _FakeFormData  # type: ignore[attr-defined]
+        fake_aiohttp.WSMsgType = SimpleNamespace(TEXT=1, CLOSED=2, ERROR=3)  # type: ignore[attr-defined]
         monkeypatch.setitem(sys.modules, "aiohttp", fake_aiohttp)
+        for mod_name in ("ha_panel_addon.ha_bridge", "ha_panel_addon.tunnel_agent"):
+            mod = sys.modules.get(mod_name)
+            if mod is not None and hasattr(mod, "aiohttp"):
+                monkeypatch.setattr(mod, "aiohttp", fake_aiohttp)
+
+
+def test_ha_bridge_non_blocking_update_install_and_zones_labels_registries(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _ensure_aiohttp_stub(monkeypatch)
 
     from ha_panel_addon.ha_bridge import HABridgeError, HomeAssistantBridge
 
@@ -356,17 +382,7 @@ def test_credentials_store_pairing_lifecycle(tmp_path: Path) -> None:
 
 
 def test_tunnel_agent_rpc_dispatch_and_backup_encryption(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    if importlib.util.find_spec("aiohttp") is None:
-        import types
-
-        fake_aiohttp = types.ModuleType("aiohttp")
-        fake_aiohttp.ClientError = Exception  # type: ignore[attr-defined]
-        fake_aiohttp.ClientTimeout = lambda **kw: kw  # type: ignore[attr-defined]
-        fake_aiohttp.ClientSession = object  # type: ignore[attr-defined]
-        fake_aiohttp.ClientWebSocketResponse = object  # type: ignore[attr-defined]
-        fake_aiohttp.TCPConnector = object  # type: ignore[attr-defined]
-        fake_aiohttp.WSMsgType = SimpleNamespace(TEXT=1, CLOSED=2, ERROR=3)  # type: ignore[attr-defined]
-        monkeypatch.setitem(sys.modules, "aiohttp", fake_aiohttp)
+    _ensure_aiohttp_stub(monkeypatch)
 
     from ha_panel_addon.tunnel_agent import HAPanelAddonAgent, to_ws_url
 
@@ -538,5 +554,562 @@ def test_local_policy_allows_integration_config_lovelace_save_and_supervisor_inf
             {"command_type": "lovelace/config/save"},
             allowed_actions=["control_entities"],
         )
+
+
+def test_addon_v035_host_metrics_policy_and_minimal_privileges(tmp_path: Path) -> None:
+    from ha_panel_addon.const import ADDON_VERSION
+    from ha_panel_addon.host_metrics import collect_host_metrics
+
+    assert ADDON_VERSION == "0.3.5"
+    config_yaml = (ADDON_DIR / "config.yaml").read_text(encoding="utf-8")
+    assert 'version: "0.3.5"' in config_yaml
+    assert "collect_host_metrics: true" in config_yaml
+    # Ensure NO privilege escalation was added to config.yaml!
+    for forbidden in ("privileged:", "full_access: true", "host_pid: true", "devices:"):
+        assert forbidden not in config_yaml
+
+    # 1. Mock sysfs + procfs WITH thermal zone -> collects temperature + RAM/load/net/uptime
+    sys_dir = tmp_path / "sys"
+    tz0 = sys_dir / "class" / "thermal" / "thermal_zone0"
+    tz0.mkdir(parents=True)
+    (tz0 / "type").write_text("x86_pkg_temp\n", encoding="utf-8")
+    (tz0 / "temp").write_text("51400\n", encoding="utf-8")
+
+    proc_dir = tmp_path / "proc"
+    (proc_dir / "net").mkdir(parents=True)
+    (proc_dir / "meminfo").write_text("MemTotal:       4096000 kB\nMemAvailable:   2048000 kB\n", encoding="utf-8")
+    (proc_dir / "loadavg").write_text("0.42 0.38 0.30 1/120 1234\n", encoding="utf-8")
+    (proc_dir / "uptime").write_text("90060.00 10000.00\n", encoding="utf-8")
+    (proc_dir / "net" / "dev").write_text(
+        "Inter-|   Receive |  Transmit\n face |bytes packets errs drop fifo frame compressed multicast|bytes packets\n"
+        "  lo: 100 1 0 0 0 0 0 0 100 1 0 0 0 0 0 0\n"
+        "  eth0: 10485760 100 0 0 0 0 0 0 5242880 50 0 0 0 0 0 0\n",
+        encoding="utf-8",
+    )
+
+    metrics = collect_host_metrics(sysfs_root=sys_dir, procfs_root=proc_dir, disk_path=tmp_path)
+    assert metrics["temperature_available"] is True
+    assert metrics["temperature_c"] == 51.4
+    assert metrics["temperature_sensor"] == "x86_pkg_temp"
+    assert metrics["memory_percent"] == 50.0
+    assert metrics["load_1m"] == 0.42
+    assert metrics["network_rx_mb"] == 10.0
+    assert metrics["network_tx_mb"] == 5.0
+    assert metrics["uptime_text"] == "1 d 1 godz. 1 min"
+
+    # 2. Without any thermal sensor -> explicitly reports unavailable + reason
+    empty_sys = tmp_path / "empty_sys"
+    empty_sys.mkdir()
+    metrics_no_temp = collect_host_metrics(sysfs_root=empty_sys, procfs_root=proc_dir, disk_path=tmp_path)
+    assert metrics_no_temp["temperature_available"] is False
+    assert metrics_no_temp["temperature_c"] is None
+    assert "czujnika temperatury" in (metrics_no_temp["temperature_unavailable_reason"] or "")
+
+    # 3. Local policy checks for v0.3.5 RPCs
+    tiny_png_b64 = base64.b64encode(b"\x89PNG\r\n\x1a\n" + b"\x00" * 16).decode("ascii")
+    valid_upload_params = {
+        "filename": "avatar.png",
+        "content_type": "image/png",
+        "content_b64": tiny_png_b64,
+    }
+    valid_sm_flow = {
+        "method": "POST",
+        "path": "config/config_entries/flow",
+        "json_body": {"handler": "systemmonitor", "show_advanced_options": False},
+    }
+
+    policy_ro = LocalPolicyEvaluator({"read_only_mode": True, "allow_service_calls": False})
+    policy_ro.assert_allowed("get_host_metrics", {})
+    policy_ro.assert_allowed("ws_command", {"command_type": "person/list"})
+    policy_ro.assert_allowed("fetch_ha_image", {"path": "/api/image/serve/abc/512x512"})
+    policy_ro.assert_allowed("fetch_ha_image", {"path": "/local/avatars/jan.jpg"})
+    with pytest.raises(LocalPolicyError):
+        policy_ro.assert_allowed("fetch_ha_image", {"path": "/etc/passwd"})
+    with pytest.raises(LocalPolicyError):
+        policy_ro.assert_allowed("upload_ha_image", valid_upload_params, allowed_actions=["control_entities"])
+    with pytest.raises(LocalPolicyError):
+        policy_ro.assert_allowed("ha_rest", valid_sm_flow, allowed_actions=["control_entities"])
+
+    policy_rw = LocalPolicyEvaluator({"read_only_mode": False, "allow_service_calls": True})
+    policy_rw.assert_allowed("upload_ha_image", valid_upload_params, allowed_actions=["control_entities"])
+    policy_rw.assert_allowed("ws_command", {"command_type": "person/update"}, allowed_actions=["control_entities"])
+    policy_rw.assert_allowed("ha_rest", valid_sm_flow, allowed_actions=["control_entities"])
+
+
+def test_fetch_ha_image_security_traversal_redirects_mime_and_size(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _ensure_aiohttp_stub(monkeypatch)
+    from ha_panel_addon.ha_bridge import HABridgeError, HomeAssistantBridge
+    from ha_panel_addon.tunnel_agent import HAPanelAddonAgent
+
+    class _FakeStream:
+        def __init__(self, chunks: list[bytes]) -> None:
+            self._chunks = chunks
+            self.chunks_read = 0
+
+        async def iter_chunked(self, _size: int):
+            for ch in self._chunks:
+                self.chunks_read += 1
+                yield ch
+
+    class _FakeResp:
+        def __init__(
+            self,
+            *,
+            status: int = 200,
+            headers: dict[str, str] | None = None,
+            chunks: list[bytes] | None = None,
+        ) -> None:
+            self.status = status
+            self.headers = headers or {}
+            self.content = _FakeStream(chunks or [])
+
+        async def __aenter__(self) -> "_FakeResp":
+            return self
+
+        async def __aexit__(self, *args: Any) -> None:
+            return None
+
+        async def read(self) -> bytes:
+            return b"".join(self.content._chunks)
+
+    class _FakeSession:
+        def __init__(self, response_factory: Any) -> None:
+            self.calls: list[tuple[str, dict[str, Any]]] = []
+            self._factory = response_factory
+
+        def get(self, url: str, **kwargs: Any) -> _FakeResp:
+            self.calls.append((url, kwargs))
+            return self._factory(url, kwargs)
+
+    policy = LocalPolicyEvaluator({"read_only_mode": True})
+    bridge = HomeAssistantBridge(token="test-token", core_api_url="http://supervisor/core/api")
+    agent = HAPanelAddonAgent({"read_only_mode": True}, bridge=bridge)
+
+    malicious_paths: list[Any] = [
+        # Dot-dot traversal
+        "/local/../api/config",
+        "/local/../../host/info",
+        "/api/image/serve/../../config",
+        "/api/image/serve/abc/../def/512x512",
+        "/local/a/..b/pic.png",
+        "/local/foo..bar.png",
+        # Single-dot segment
+        "/local/./avatar.png",
+        "/local/avatars/./avatar.png",
+        "/api/image/serve/./512x512",
+        "/local/.",
+        # Backslashes
+        r"/local/..\api\config",
+        r"/local/avatars\jan.png",
+        r"/api/image/serve/abc\512x512",
+        # Percent-encoding (single & double)
+        "/local/%2e%2e/api/config",
+        "/local/%252e%252e/api/config",
+        "/local/%2e/avatar.png",
+        "/local/a%2fb.png",
+        "/local/a%5cb.png",
+        "/local/a%00.png",
+        "/api/image/serve/%2e%2e/512x512",
+        # Double slashes
+        "//example.com/local/avatar.png",
+        "/local//avatar.png",
+        "/api/image/serve//abc/512x512",
+        "///local/avatar.png",
+        # Query strings and fragments
+        "/local/avatar.png?v=1",
+        "/local/avatar.png#frag",
+        "/api/image/serve/abc/512x512?x=1",
+        "/api/image/serve/abc/512x512#top",
+        # Control characters
+        "/local/avatar.png\x00",
+        "/local/avatar.png\r\nX-Injected: 1",
+        "/local/\tavatar.png",
+        "/local/avatar.png\x7f",
+        "\n/local/avatar.png",
+        # Full URLs and schemes
+        "http://supervisor/core/local/avatar.png",
+        "https://example.com/local/avatar.png",
+        "http://127.0.0.1:8123/api/image/serve/abc/512x512",
+        "file:///etc/passwd",
+        # Non-image / hidden / malformed paths
+        "/local/secrets.yaml",
+        "/local/xss.svg",
+        "/local/index.html",
+        "/local/.hidden.png",
+        "/local/",
+        "/api/image/serve/",
+        "/api/image/serve/abc",
+        "/api/image/serve/abc/512x512/extra",
+        "/api/config",
+        "",
+        None,
+    ]
+
+    never_called_session = _FakeSession(lambda *_a: _FakeResp())
+
+    async def _check_malicious() -> None:
+        for bad in malicious_paths:
+            with pytest.raises(LocalPolicyError):
+                policy.assert_allowed("fetch_ha_image", {"path": bad})
+            with pytest.raises(LocalPolicyError):
+                await agent.handle_rpc(never_called_session, "fetch_ha_image", {"path": bad}, None)  # type: ignore[arg-type]
+            with pytest.raises(HABridgeError):
+                await bridge.fetch_ha_image(never_called_session, bad)  # type: ignore[arg-type]
+        assert never_called_session.calls == []
+
+    asyncio.run(_check_malicious())
+
+    # Redirects must be blocked (allow_redirects=False + 3xx rejected)
+    redir_session = _FakeSession(
+        lambda *_a: _FakeResp(status=302, headers={"Location": "/api/config"})
+    )
+    with pytest.raises(HABridgeError, match="przekierowanie"):
+        asyncio.run(bridge.fetch_ha_image(redir_session, "/local/avatar.png"))  # type: ignore[arg-type]
+    assert len(redir_session.calls) == 1
+    assert redir_session.calls[0][1]["allow_redirects"] is False
+
+    # Non-image Content-Type or SVG or missing Content-Type rejected
+    for bad_ctype in ("application/json", "text/html", "image/svg+xml", ""):
+        hdrs = {"Content-Type": bad_ctype} if bad_ctype else {}
+        s_bad_ct = _FakeSession(
+            lambda *_a, h=hdrs: _FakeResp(status=200, headers=h, chunks=[b'{"secret":true}'])
+        )
+        with pytest.raises(HABridgeError, match="Niedozwolony typ"):
+            asyncio.run(bridge.fetch_ha_image(s_bad_ct, "/local/avatar.png"))  # type: ignore[arg-type]
+
+    # Spoofed image Content-Type with non-image body rejected
+    s_spoof = _FakeSession(
+        lambda *_a: _FakeResp(status=200, headers={"Content-Type": "image/png"}, chunks=[b'{"secret":true}'])
+    )
+    with pytest.raises(HABridgeError, match="poprawnego pliku obrazu"):
+        asyncio.run(bridge.fetch_ha_image(s_spoof, "/local/avatar.png"))  # type: ignore[arg-type]
+
+    # Oversized Content-Length rejected BEFORE reading stream
+    oversize_resp = _FakeResp(
+        status=200,
+        headers={"Content-Type": "image/png", "Content-Length": str(2 * 1024 * 1024 + 1)},
+        chunks=[b"\x89PNG\r\n\x1a\n" + b"\x00" * 100],
+    )
+    s_big_hdr = _FakeSession(lambda *_a: oversize_resp)
+    with pytest.raises(HABridgeError, match="2 MB"):
+        asyncio.run(bridge.fetch_ha_image(s_big_hdr, "/local/avatar.png"))  # type: ignore[arg-type]
+    assert oversize_resp.content.chunks_read == 0
+
+    # Oversized chunked stream (without Content-Length) aborts early
+    chunk_64k = b"\x00" * (64 * 1024)
+    stream_resp = _FakeResp(
+        status=200,
+        headers={"Content-Type": "image/png"},
+        chunks=[b"\x89PNG\r\n\x1a\n" + chunk_64k] + [chunk_64k] * 40,
+    )
+    s_big_stream = _FakeSession(lambda *_a: stream_resp)
+    with pytest.raises(HABridgeError, match="2 MB"):
+        asyncio.run(bridge.fetch_ha_image(s_big_stream, "/local/avatar.png"))  # type: ignore[arg-type]
+    assert stream_resp.content.chunks_read < 40
+
+    # Valid person.* image paths succeed
+    valid_samples = [
+        ("/api/image/serve/abc123_def/512x512", "image/png", b"\x89PNG\r\n\x1a\n" + b"\x01" * 24),
+        ("/api/image/serve/user-42/original", "image/jpeg", b"\xff\xd8\xff\xe0" + b"\x02" * 24),
+        ("/local/jan.jpg", "image/jpeg", b"\xff\xd8\xff\xe1" + b"\x03" * 24),
+        ("/local/avatars/anna_2.webp", "image/webp", b"RIFF\x18\x00\x00\x00WEBPVP8 " + b"\x04" * 16),
+        ("/local/sub/dir/photo.PNG", "image/png; charset=binary", b"\x89PNG\r\n\x1a\n" + b"\x05" * 16),
+    ]
+    for path, ctype_hdr, payload in valid_samples:
+        s_ok = _FakeSession(
+            lambda *_a, h=ctype_hdr, d=payload: _FakeResp(
+                status=200,
+                headers={"Content-Type": h, "Content-Length": str(len(d))},
+                chunks=[d],
+            )
+        )
+        res = asyncio.run(agent.handle_rpc(s_ok, "fetch_ha_image", {"path": path}, None))  # type: ignore[arg-type]
+        assert res is not None
+        assert base64.b64decode(res["content_b64"]) == payload
+        assert res["content_type"] == ctype_hdr.split(";")[0].strip().lower()
+        assert s_ok.calls[0][0] == f"http://supervisor/core{path}"
+        assert s_ok.calls[0][1]["allow_redirects"] is False
+
+    # HTTP 404 on valid path returns None (preserves panel 404 behavior)
+    s_404 = _FakeSession(lambda *_a: _FakeResp(status=404, headers={"Content-Type": "text/plain"}))
+    assert asyncio.run(bridge.fetch_ha_image(s_404, "/local/missing.png")) is None  # type: ignore[arg-type]
+
+
+def test_upload_ha_image_security_and_valid_flow(monkeypatch: pytest.MonkeyPatch) -> None:
+    _ensure_aiohttp_stub(monkeypatch)
+    from ha_panel_addon.ha_bridge import HABridgeError, HomeAssistantBridge
+    from ha_panel_addon.tunnel_agent import HAPanelAddonAgent
+
+    png_bytes = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+    png_b64 = base64.b64encode(png_bytes).decode("ascii")
+    jpeg_bytes = b"\xff\xd8\xff\xe0" + b"\x11" * 32
+    jpeg_b64 = base64.b64encode(jpeg_bytes).decode("ascii")
+    webp_bytes = b"RIFF\x20\x00\x00\x00WEBPVP8 " + b"\x22" * 16
+    webp_b64 = base64.b64encode(webp_bytes).decode("ascii")
+
+    class _FakeResp:
+        def __init__(self, status: int = 200, body: dict[str, Any] | None = None) -> None:
+            self.status = status
+            self._body = body or {"id": "img_abc123"}
+
+        async def __aenter__(self) -> "_FakeResp":
+            return self
+
+        async def __aexit__(self, *args: Any) -> None:
+            return None
+
+        async def json(self) -> dict[str, Any]:
+            return self._body
+
+        async def text(self) -> str:
+            return json.dumps(self._body)
+
+    class _FakeSession:
+        def __init__(self, status: int = 200) -> None:
+            self.status = status
+            self.calls: list[tuple[str, dict[str, Any]]] = []
+
+        def post(self, url: str, **kwargs: Any) -> _FakeResp:
+            self.calls.append((url, kwargs))
+            return _FakeResp(status=self.status)
+
+    bridge = HomeAssistantBridge(token="test-token", core_api_url="http://supervisor/core/api")
+    ro_agent = HAPanelAddonAgent({"read_only_mode": True, "allow_service_calls": True}, bridge=bridge)
+    rw_agent = HAPanelAddonAgent({"read_only_mode": False, "allow_service_calls": True}, bridge=bridge)
+    session = _FakeSession()
+
+    # Blocked in read_only_mode even with valid image
+    with pytest.raises(LocalPolicyError):
+        asyncio.run(
+            ro_agent.handle_rpc(
+                session,  # type: ignore[arg-type]
+                "upload_ha_image",
+                {"filename": "avatar.png", "content_type": "image/png", "content_b64": png_b64},
+                ["control_entities"],
+            )
+        )
+    assert session.calls == []
+
+    # Malicious / invalid inputs rejected by BOTH policy and bridge
+    bad_payloads = [
+        {"filename": "../evil.png", "content_type": "image/png", "content_b64": png_b64},
+        {"filename": r"a\b.png", "content_type": "image/png", "content_b64": png_b64},
+        {"filename": "a\r\nb.png", "content_type": "image/png", "content_b64": png_b64},
+        {"filename": ".hidden.png", "content_type": "image/png", "content_b64": png_b64},
+        {"filename": "a%2e.png", "content_type": "image/png", "content_b64": png_b64},
+        {"filename": "avatar.svg", "content_type": "image/svg+xml", "content_b64": png_b64},
+        {"filename": "avatar.png", "content_type": "image/png; charset=utf-8", "content_b64": png_b64},
+        {"filename": "avatar.png", "content_type": "image/png", "content_b64": "!!!not-base64!!!"},
+        {"filename": "avatar.png", "content_type": "image/png", "content_b64": ""},
+        {
+            "filename": "avatar.png",
+            "content_type": "image/png",
+            "content_b64": base64.b64encode(b'{"not":"png"}').decode("ascii"),
+        },
+        {
+            "filename": "huge.png",
+            "content_type": "image/png",
+            "content_b64": base64.b64encode(b"\x89PNG\r\n\x1a\n" + b"\x00" * (2 * 1024 * 1024)).decode("ascii"),
+        },
+    ]
+    for bad in bad_payloads:
+        with pytest.raises(LocalPolicyError):
+            asyncio.run(rw_agent.handle_rpc(session, "upload_ha_image", bad, ["control_entities"]))  # type: ignore[arg-type]
+        with pytest.raises(HABridgeError):
+            asyncio.run(
+                bridge.upload_ha_image(
+                    session,  # type: ignore[arg-type]
+                    filename=bad["filename"],
+                    content_type=bad["content_type"],
+                    content_b64=bad["content_b64"],
+                )
+            )
+    assert session.calls == []
+
+    # Redirect on upload rejected
+    redir_session = _FakeSession(status=302)
+    with pytest.raises(HABridgeError, match="przekierowanie"):
+        asyncio.run(
+            rw_agent.handle_rpc(
+                redir_session,  # type: ignore[arg-type]
+                "upload_ha_image",
+                {"filename": "avatar.png", "content_type": "image/png", "content_b64": png_b64},
+                ["control_entities"],
+            )
+        )
+    assert redir_session.calls[0][1]["allow_redirects"] is False
+
+    # Valid PNG, JPEG, WEBP uploads succeed
+    for fname, ctype, b64_data in (
+        ("avatar.png", "image/png", png_b64),
+        ("photo_1.jpg", "image/jpeg", jpeg_b64),
+        ("pic.webp", "image/webp", webp_b64),
+    ):
+        res = asyncio.run(
+            rw_agent.handle_rpc(
+                session,  # type: ignore[arg-type]
+                "upload_ha_image",
+                {"filename": fname, "content_type": ctype, "content_b64": b64_data},
+                ["control_entities"],
+            )
+        )
+        assert res["id"] == "img_abc123"
+        assert session.calls[-1][0] == "http://supervisor/core/api/image"
+        assert session.calls[-1][1]["allow_redirects"] is False
+
+
+def test_config_entries_flow_only_systemmonitor_and_read_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _ensure_aiohttp_stub(monkeypatch)
+    from ha_panel_addon.ha_bridge import HABridgeError, HomeAssistantBridge
+    from ha_panel_addon.tunnel_agent import HAPanelAddonAgent
+
+    class _FakeResp:
+        def __init__(self, status: int, body: Any) -> None:
+            self.status = status
+            self.content_type = "application/json"
+            self._body = body
+
+        async def __aenter__(self) -> "_FakeResp":
+            return self
+
+        async def __aexit__(self, *args: Any) -> None:
+            return None
+
+        async def json(self) -> Any:
+            return self._body
+
+        async def text(self) -> str:
+            return json.dumps(self._body)
+
+    class _FakeSession:
+        def __init__(self, handler_fn: Any) -> None:
+            self.calls: list[tuple[str, str, Any, dict[str, Any]]] = []
+            self._handler = handler_fn
+
+        def request(self, method: str, url: str, **kwargs: Any) -> _FakeResp:
+            self.calls.append((method, url, kwargs.get("json"), kwargs))
+            return self._handler(method, url, kwargs.get("json"))
+
+    bridge = HomeAssistantBridge(token="test-token", core_api_url="http://supervisor/core/api")
+    rw_agent = HAPanelAddonAgent({"read_only_mode": False, "allow_service_calls": True}, bridge=bridge)
+    ro_agent = HAPanelAddonAgent({"read_only_mode": True, "allow_service_calls": True}, bridge=bridge)
+
+    never_session = _FakeSession(lambda *_a: _FakeResp(200, {}))
+
+    # 1. Non-systemmonitor domains, GET on flow, path traversal, and unregistered flow_ids are blocked
+    blocked_requests = [
+        {"method": "POST", "path": "config/config_entries/flow", "json_body": {"handler": "mqtt"}},
+        {"method": "POST", "path": "config/config_entries/flow", "json_body": {"handler": "command_line"}},
+        {"method": "POST", "path": "config/config_entries/flow", "json_body": {}},
+        {"method": "POST", "path": "config/config_entries/flow"},
+        {"method": "GET", "path": "config/config_entries/flow"},
+        {"method": "GET", "path": "config/config_entries/flow/sm_flow_1"},
+        {"method": "POST", "path": "config/config_entries/flow/unregistered_foreign_flow", "json_body": {}},
+        {"method": "DELETE", "path": "config/config_entries/flow/unregistered_foreign_flow"},
+        {"method": "GET", "path": "config/config_entries/flow/../../error_log"},
+        {"method": "POST", "path": "config/config_entries/flow/%2e%2e/entry/1", "json_body": {}},
+        {"method": "POST", "path": "config/config_entries/flow/abc?x=1", "json_body": {}},
+        {"method": "POST", "path": "config/config_entries/flow/abc#frag", "json_body": {}},
+        {"method": "POST", "path": r"config/config_entries/flow\abc", "json_body": {}},
+        {"method": "GET", "path": "config/automation/config/../../states"},
+    ]
+    for req in blocked_requests:
+        with pytest.raises(LocalPolicyError):
+            asyncio.run(rw_agent.handle_rpc(never_session, "ha_rest", req, ["control_entities"]))  # type: ignore[arg-type]
+        with pytest.raises(HABridgeError):
+            asyncio.run(
+                bridge.ha_rest(
+                    never_session,  # type: ignore[arg-type]
+                    str(req["method"]),
+                    str(req["path"]),
+                    req.get("json_body"),
+                )
+            )
+    assert never_session.calls == []
+
+    # 2. Valid systemmonitor start blocked in read_only_mode
+    start_req = {
+        "method": "POST",
+        "path": "config/config_entries/flow",
+        "json_body": {"handler": "systemmonitor", "show_advanced_options": False},
+    }
+    with pytest.raises(LocalPolicyError):
+        asyncio.run(ro_agent.handle_rpc(never_session, "ha_rest", start_req, ["control_entities"]))  # type: ignore[arg-type]
+    assert never_session.calls == []
+
+    # 3. Full valid System Monitor install flow (start -> step -> create_entry)
+    def _sm_flow_handler(method: str, url: str, body: Any) -> _FakeResp:
+        if method == "POST" and url.endswith("/config/config_entries/flow"):
+            assert body["handler"] == "systemmonitor"
+            return _FakeResp(
+                200,
+                {"type": "form", "flow_id": "sm_flow_01", "handler": "systemmonitor", "step_id": "user"},
+            )
+        if method == "POST" and url.endswith("/config/config_entries/flow/sm_flow_01"):
+            return _FakeResp(
+                200,
+                {
+                    "type": "create_entry",
+                    "handler": "systemmonitor",
+                    "result": {"entry_id": "ce_sysmon_1"},
+                },
+            )
+        return _FakeResp(404, {"error": "unexpected"})
+
+    flow_session = _FakeSession(_sm_flow_handler)
+
+    step1 = asyncio.run(rw_agent.handle_rpc(flow_session, "ha_rest", start_req, ["control_entities"]))  # type: ignore[arg-type]
+    assert step1["flow_id"] == "sm_flow_01"
+    assert "sm_flow_01" in bridge.active_config_flow_ids()
+    assert flow_session.calls[0][3]["allow_redirects"] is False
+
+    # Continuing active flow is STILL blocked if read_only_mode is enabled
+    step2_req = {
+        "method": "POST",
+        "path": "config/config_entries/flow/sm_flow_01",
+        "json_body": {},
+    }
+    with pytest.raises(LocalPolicyError):
+        asyncio.run(ro_agent.handle_rpc(flow_session, "ha_rest", step2_req, ["control_entities"]))  # type: ignore[arg-type]
+
+    # Foreign flow_id is still blocked even while sm_flow_01 is active
+    with pytest.raises(LocalPolicyError):
+        asyncio.run(
+            rw_agent.handle_rpc(
+                flow_session,  # type: ignore[arg-type]
+                "ha_rest",
+                {"method": "POST", "path": "config/config_entries/flow/other_flow_99", "json_body": {}},
+                ["control_entities"],
+            )
+        )
+
+    # Valid continuation finishes and removes flow_id from active registry
+    step2 = asyncio.run(rw_agent.handle_rpc(flow_session, "ha_rest", step2_req, ["control_entities"]))  # type: ignore[arg-type]
+    assert step2["type"] == "create_entry"
+    assert step2["result"]["entry_id"] == "ce_sysmon_1"
+    assert "sm_flow_01" not in bridge.active_config_flow_ids()
+
+    # Reusing completed flow_id is now rejected
+    with pytest.raises(LocalPolicyError):
+        asyncio.run(rw_agent.handle_rpc(flow_session, "ha_rest", step2_req, ["control_entities"]))  # type: ignore[arg-type]
+
+    # 4. Unexpected handler returned by HA is rejected and NOT registered
+    bad_ha_session = _FakeSession(
+        lambda *_a: _FakeResp(200, {"type": "form", "flow_id": "hijacked_flow", "handler": "mqtt"})
+    )
+    with pytest.raises(HABridgeError, match="Nieoczekiwana domena"):
+        asyncio.run(rw_agent.handle_rpc(bad_ha_session, "ha_rest", start_req, ["control_entities"]))  # type: ignore[arg-type]
+    assert "hijacked_flow" not in bridge.active_config_flow_ids()
+
+    # 5. Redirect in HA REST is rejected
+    redir_session = _FakeSession(lambda *_a: _FakeResp(302, {}))
+    with pytest.raises(HABridgeError, match="przekierowanie"):
+        asyncio.run(rw_agent.handle_rpc(redir_session, "ha_rest", start_req, ["control_entities"]))  # type: ignore[arg-type]
+
+
 
 

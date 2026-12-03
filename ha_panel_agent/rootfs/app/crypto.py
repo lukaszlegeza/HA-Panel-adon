@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
 import hashlib
 import hmac
 import json
 import os
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from typing import Any
 
 from cryptography.exceptions import InvalidTag
@@ -31,6 +33,203 @@ BACKUP_MAGIC_HEADER = b"HAPBENC1"
 BACKUP_SALT_LEN = 16
 BACKUP_NONCE_LEN = 12
 BACKUP_PBKDF2_ITERATIONS = 200_000
+
+MAX_HA_IMAGE_BYTES = 2 * 1024 * 1024
+MAX_HA_IMAGE_B64_CHARS = 2_800_000
+ALLOWED_FETCH_IMAGE_CONTENT_TYPES = frozenset(
+    {
+        "image/png",
+        "image/jpeg",
+        "image/webp",
+        "image/gif",
+        "image/avif",
+        "image/bmp",
+        "image/x-icon",
+        "image/vnd.microsoft.icon",
+    }
+)
+ALLOWED_UPLOAD_IMAGE_CONTENT_TYPES = frozenset({"image/png", "image/jpeg", "image/webp"})
+ALLOWED_CONFIG_FLOW_DOMAINS = frozenset({"systemmonitor"})
+
+_HA_IMAGE_SERVE_RE = re.compile(
+    r"^/api/image/serve/[A-Za-z0-9_-]{1,128}/(?:original|[0-9]{1,4}x[0-9]{1,4})$"
+)
+_HA_LOCAL_IMAGE_RE = re.compile(
+    r"^/local/(?:[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}/){0,8}"
+    r"[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}\.(?:png|jpe?g|webp|gif|avif|bmp|ico)$",
+    re.IGNORECASE,
+)
+_UPLOAD_FILENAME_RE = re.compile(r"^[A-Za-z0-9_-][A-Za-z0-9._-]{0,119}$")
+_HA_REST_YAML_RE = re.compile(
+    r"^config/(?:automation|script|scene)/config/[A-Za-z0-9._-]{1,128}$"
+)
+_HA_REST_CONFIG_FLOW_START_RE = re.compile(r"^config/config_entries/flow$")
+_HA_REST_CONFIG_FLOW_STEP_RE = re.compile(r"^config/config_entries/flow/([A-Za-z0-9_-]{1,128})$")
+_HA_REST_OPTIONS_FLOW_RE = re.compile(
+    r"^config/config_entries/options/flow(?:/[A-Za-z0-9_-]{1,128})?$"
+)
+_HA_REST_CONFIG_ENTRY_RE = re.compile(r"^config/config_entries/entry/[A-Za-z0-9_-]{1,128}$")
+_FLOW_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+
+
+def _has_control_chars(value: str) -> bool:
+    return any(ord(ch) < 32 or ord(ch) == 127 for ch in value)
+
+
+def _assert_safe_url_path_tokens(value: str, label: str) -> None:
+    if not value or len(value) > 512:
+        raise ValueError(f"Nieprawidłowa długość ścieżki {label}.")
+    if _has_control_chars(value):
+        raise ValueError(f"Ścieżka {label} zawiera niedozwolone znaki sterujące.")
+    if "://" in value:
+        raise ValueError(f"Pełny adres URL nie jest dozwolony dla ścieżki {label}.")
+    for forbidden in ("\\", "%", "?", "#", "//", ".."):
+        if forbidden in value:
+            raise ValueError(f"Ścieżka {label} zawiera niedozwolony element '{forbidden}'.")
+    for seg in value.split("/"):
+        if seg in (".", ".."):
+            raise ValueError(f"Ścieżka {label} zawiera niedozwolony segment '{seg}'.")
+
+
+def validate_ha_image_path(raw_path: Any) -> str:
+    """Strictly validate HA image paths (`/api/image/serve/...` or `/local/...`)."""
+    if not isinstance(raw_path, str):
+        raise ValueError("Ścieżka obrazu HA musi być tekstem.")
+    _assert_safe_url_path_tokens(raw_path, "obrazu HA")
+    if not raw_path.startswith("/"):
+        raise ValueError("Ścieżka obrazu HA musi być ścieżką bezwzględną rozpoczynającą się od '/'.")
+    if _HA_IMAGE_SERVE_RE.fullmatch(raw_path) or _HA_LOCAL_IMAGE_RE.fullmatch(raw_path):
+        return raw_path
+    raise ValueError("Dozwolony jest odczyt wyłącznie obrazów /api/image/serve/<id>/<rozmiar> lub /local/<plik>.")
+
+
+def is_valid_image_signature(content_type: str, data: bytes) -> bool:
+    """Verify that image bytes match the declared raster image MIME type."""
+    if not data:
+        return False
+    ctype = content_type.lower()
+    if ctype == "image/png":
+        return data.startswith(b"\x89PNG\r\n\x1a\n")
+    if ctype == "image/jpeg":
+        return data.startswith(b"\xff\xd8\xff")
+    if ctype == "image/webp":
+        return len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP"
+    if ctype == "image/gif":
+        return data.startswith((b"GIF87a", b"GIF89a"))
+    if ctype == "image/bmp":
+        return data.startswith(b"BM")
+    if ctype in ("image/x-icon", "image/vnd.microsoft.icon"):
+        return data.startswith((b"\x00\x00\x01\x00", b"\x00\x00\x02\x00"))
+    if ctype == "image/avif":
+        return len(data) >= 12 and data[4:8] == b"ftyp"
+    return False
+
+
+def validate_upload_image_params(
+    *,
+    filename: Any,
+    content_type: Any,
+    content_b64: Any,
+) -> tuple[str, str, bytes]:
+    """Strictly validate image upload parameters (filename, MIME type, base64 size & signature)."""
+    if filename is None or filename == "":
+        clean_filename = "avatar.png"
+    elif not isinstance(filename, str):
+        raise ValueError("Nazwa pliku obrazu musi być tekstem.")
+    else:
+        if _has_control_chars(filename) or ".." in filename or not _UPLOAD_FILENAME_RE.fullmatch(filename):
+            raise ValueError("Nieprawidłowa nazwa pliku obrazu.")
+        clean_filename = filename
+
+    if not isinstance(content_type, str) or _has_control_chars(content_type) or ";" in content_type:
+        raise ValueError("Nieprawidłowy typ MIME zdjęcia.")
+    clean_ctype = content_type.strip().lower()
+    if clean_ctype not in ALLOWED_UPLOAD_IMAGE_CONTENT_TYPES:
+        raise ValueError("Dozwolone formaty zdjęcia to wyłącznie PNG, JPEG lub WEBP.")
+
+    if not isinstance(content_b64, str) or not content_b64 or _has_control_chars(content_b64):
+        raise ValueError("Brak poprawnych danych obrazu (base64).")
+    if len(content_b64) > MAX_HA_IMAGE_B64_CHARS:
+        raise ValueError("Maksymalny rozmiar zdjęcia to 2 MB.")
+    try:
+        raw = base64.b64decode(content_b64, validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise ValueError("Nieprawidłowe kodowanie base64 zdjęcia.") from exc
+    if not raw:
+        raise ValueError("Przesłany obraz jest pusty.")
+    if len(raw) > MAX_HA_IMAGE_BYTES:
+        raise ValueError("Maksymalny rozmiar zdjęcia to 2 MB.")
+    if not is_valid_image_signature(clean_ctype, raw):
+        raise ValueError("Zawartość pliku nie odpowiada deklarowanemu formatowi obrazu.")
+
+    return clean_filename, clean_ctype, raw
+
+
+def validate_flow_id(flow_id: Any) -> str:
+    if not isinstance(flow_id, str) or _has_control_chars(flow_id) or not _FLOW_ID_RE.fullmatch(flow_id):
+        raise ValueError("Nieprawidłowy identyfikator flow_id.")
+    return flow_id
+
+
+def validate_ha_rest_request(
+    method: Any,
+    path: Any,
+    json_body: Any = None,
+    *,
+    allowed_config_flow_ids: Collection[str] | None = None,
+) -> tuple[str, str, str]:
+    """Validate HA Core REST method, path, and domain restrictions for config flows.
+
+    Returns `(http_method, clean_path, category)` where category is one of:
+    `yaml`, `config_flow_start`, `config_flow_step`, `options_flow`, `config_entry`.
+    """
+    if not isinstance(method, str) or _has_control_chars(method):
+        raise ValueError("Nieprawidłowa metoda HTTP dla ha_rest.")
+    http_method = method.strip().upper()
+    if http_method not in ("GET", "POST", "DELETE"):
+        raise ValueError(f"Metoda HTTP '{http_method}' nie jest dozwolona dla ha_rest.")
+
+    if not isinstance(path, str):
+        raise ValueError("Ścieżka REST HA musi być tekstem.")
+    _assert_safe_url_path_tokens(path, "REST HA")
+    clean_path = path[1:] if path.startswith("/") else path
+    if not clean_path or clean_path.startswith("/") or clean_path.endswith("/"):
+        raise ValueError(f"Ścieżka REST HA '{path}' jest nieprawidłowa.")
+
+    if _HA_REST_YAML_RE.fullmatch(clean_path):
+        return http_method, clean_path, "yaml"
+
+    if _HA_REST_CONFIG_FLOW_START_RE.fullmatch(clean_path):
+        if http_method != "POST":
+            raise ValueError("Kreator integracji config/config_entries/flow obsługuje wyłącznie metodę POST.")
+        if not isinstance(json_body, dict):
+            raise ValueError("Start kreatora integracji wymaga obiektu JSON z polem 'handler'.")
+        handler = json_body.get("handler")
+        if not isinstance(handler, str) or handler not in ALLOWED_CONFIG_FLOW_DOMAINS:
+            raise ValueError("Kreator integracji jest dozwolony wyłącznie dla domeny 'systemmonitor'.")
+        return http_method, clean_path, "config_flow_start"
+
+    m_flow = _HA_REST_CONFIG_FLOW_STEP_RE.fullmatch(clean_path)
+    if m_flow:
+        if http_method not in ("POST", "DELETE"):
+            raise ValueError("Kolejny krok kreatora integracji obsługuje wyłącznie metody POST lub DELETE.")
+        flow_id = m_flow.group(1)
+        if not allowed_config_flow_ids or flow_id not in allowed_config_flow_ids:
+            raise ValueError(
+                "Kontynuacja kreatora integracji jest dozwolona wyłącznie dla aktywnego flow domeny 'systemmonitor'."
+            )
+        if isinstance(json_body, dict) and "handler" in json_body:
+            if not isinstance(json_body["handler"], str) or json_body["handler"] not in ALLOWED_CONFIG_FLOW_DOMAINS:
+                raise ValueError("Kreator integracji jest dozwolony wyłącznie dla domeny 'systemmonitor'.")
+        return http_method, clean_path, "config_flow_step"
+
+    if _HA_REST_OPTIONS_FLOW_RE.fullmatch(clean_path):
+        return http_method, clean_path, "options_flow"
+
+    if _HA_REST_CONFIG_ENTRY_RE.fullmatch(clean_path):
+        return http_method, clean_path, "config_entry"
+
+    raise ValueError(f"Ścieżka REST HA '{clean_path}' nie jest dozwolona przez agenta.")
 
 
 class ReplayProtectionError(Exception):
@@ -175,8 +374,14 @@ class AntiReplayValidator:
 class LocalPolicyEvaluator:
     """Enforces local Add-on policy switches before any Home Assistant API call is invoked."""
 
-    def __init__(self, options: dict[str, Any] | None) -> None:
+    def __init__(
+        self,
+        options: dict[str, Any] | None,
+        *,
+        allowed_config_flow_ids: Collection[str] | None = None,
+    ) -> None:
         self._opts = dict(options or {})
+        self._allowed_config_flow_ids = frozenset(allowed_config_flow_ids or ())
 
     @property
     def read_only_mode(self) -> bool:
@@ -264,6 +469,7 @@ class LocalPolicyEvaluator:
             read_only_cmds = {
                 "search/related",
                 "config/auth/list",
+                "person/list",
                 "backup/config/info",
                 "backup/agents/info",
                 "config/area_registry/list",
@@ -290,6 +496,8 @@ class LocalPolicyEvaluator:
                 "config/auth/delete",
                 "config/auth_provider/homeassistant/create",
                 "config/auth_provider/homeassistant/admin_change_password",
+                "person/create",
+                "person/update",
                 "backup/config/update",
                 "assist_pipeline/pipeline/create",
                 "assist_pipeline/pipeline/update",
@@ -311,31 +519,27 @@ class LocalPolicyEvaluator:
                 raise LocalPolicyError("Brak uprawnienia 'control_entities'.", code="permission_denied")
 
         elif method == "ha_rest":
-            http_method = str(p.get("method") or "GET").upper()
-            path = str(p.get("path") or "").lstrip("/")
-            yaml_prefixes = (
-                "config/automation/config/",
-                "config/script/config/",
-                "config/scene/config/",
-            )
-            config_entry_prefixes = (
-                "config/config_entries/options/flow",
-                "config/config_entries/entry/",
-            )
-            is_yaml_path = any(path.startswith(pref) for pref in yaml_prefixes)
-            is_config_entry_path = any(path.startswith(pref) for pref in config_entry_prefixes)
-            if not is_yaml_path and not is_config_entry_path:
-                raise LocalPolicyError(f"Ścieżka REST HA '{path}' nie jest dozwolona przez agenta.")
+            raw_method = p.get("method")
+            try:
+                http_method, _clean_path, category = validate_ha_rest_request(
+                    "GET" if raw_method is None else raw_method,
+                    p.get("path"),
+                    p.get("json_body"),
+                    allowed_config_flow_ids=self._allowed_config_flow_ids,
+                )
+            except ValueError as exc:
+                raise LocalPolicyError(str(exc)) from exc
+
             if http_method == "GET":
                 return
             if self.read_only_mode or not self.allow_service_calls:
                 raise LocalPolicyError(
                     "Operacja konfiguracji HA wymaga wyłączenia read_only_mode oraz włączenia allow_service_calls."
                 )
-            if is_yaml_path:
+            if category == "yaml":
                 if allowed_actions is not None and "manage_automations" not in allowed_actions:
                     raise LocalPolicyError("Brak uprawnienia 'manage_automations'.", code="permission_denied")
-            elif is_config_entry_path:
+            else:
                 if allowed_actions is not None and "control_entities" not in allowed_actions:
                     raise LocalPolicyError("Brak uprawnienia 'control_entities'.", code="permission_denied")
 
@@ -370,6 +574,33 @@ class LocalPolicyEvaluator:
                     )
                 if allowed_actions is not None and "control_entities" not in allowed_actions:
                     raise LocalPolicyError("Brak uprawnienia 'control_entities'.", code="permission_denied")
+
+        elif method == "fetch_ha_image":
+            try:
+                validate_ha_image_path(p.get("path"))
+            except ValueError as exc:
+                raise LocalPolicyError(str(exc)) from exc
+            return
+
+        elif method == "upload_ha_image":
+            if self.read_only_mode or not self.allow_service_calls:
+                raise LocalPolicyError(
+                    "Przesyłanie zdjęcia użytkownika HA wymaga wyłączenia read_only_mode oraz włączenia allow_service_calls."
+                )
+            if allowed_actions is not None and "control_entities" not in allowed_actions:
+                raise LocalPolicyError("Brak uprawnienia 'control_entities'.", code="permission_denied")
+            try:
+                validate_upload_image_params(
+                    filename=p.get("filename"),
+                    content_type=p.get("content_type"),
+                    content_b64=p.get("content_b64"),
+                )
+            except ValueError as exc:
+                raise LocalPolicyError(str(exc)) from exc
+
+        elif method == "get_host_metrics":
+            # Strictly read-only container telemetry; allowed in read_only_mode
+            return
 
 
 _SUPERVISOR_READ_RE = re.compile(r"(store/)?addons/[a-zA-Z0-9._\-]{1,128}/info")

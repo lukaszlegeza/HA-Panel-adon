@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.5
+- Dodano moduł `host_metrics.py` oraz komendę RPC `get_host_metrics` (tylko do odczytu, bez rozszerzania uprawnień dodatku) zbierającą brakujące metryki hosta (temperatura CPU z `/sys/class/thermal` i `/sys/class/hwmon`, obciążenie, CPU/RAM/dysk, sieć, uptime) z jawnym komunikatem, gdy sprzęt nie udostępnia czujnika temperatury.
+- Dodano opcję konfiguracji `collect_host_metrics` (domyślnie `true`).
+- Rozszerzono białą listę polityki lokalnej o bezpieczną obsługę kreatora instalacji integracji (`config/config_entries/flow*`, wyłącznie dla domeny `systemmonitor`), komend `person/list`, `person/create`, `person/update` oraz obsługę zdjęć profilowych użytkowników HA (`fetch_ha_image`, `upload_ha_image`).
+- Zaostrzono walidację bezpieczeństwa w polityce lokalnej i warstwie HTTP (`fetch_ha_image`, `upload_ha_image`, `ha_rest`): ścisłe wzorce ścieżek bez traversal (`..`, `.`, `\`, `%`, `//`, `?`, `#`, znaków sterujących i pełnych URL), blokada przekierowań (`allow_redirects=False`), weryfikacja typu MIME, sygnatury obrazu i strumieniowego limitu rozmiaru 2 MB oraz ograniczenie `config/config_entries/flow` wyłącznie do aktywnych kroków domeny `systemmonitor` (z blokadą zapisu w `read_only_mode`).
+
 ## 0.3.4
 - Naprawiono ładowanie listy aplikacji/dodatków Supervisor: dłuższe limity czasu dla `/store` (35s), jawne raportowanie przyczyny błędu (`missing_supervisor_token`, `forbidden`, `timeout`, `http_*`), rozszerzony regex slugów o kropki i wielkie litery oraz odczyt `supervisor/info`, `core/info`, `os/info`, `host/info` (w tym detekcja wymaganego restartu HAOS).
 - Dodano obsługę konfiguracji integracji: ścieżki REST `config/config_entries/options/flow*` oraz `config/config_entries/entry/*`, a także komendy WebSocket `config_entries/update` i `config_entries/disable`.

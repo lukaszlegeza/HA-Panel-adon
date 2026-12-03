@@ -23,6 +23,9 @@ configuration:
   allow_view_logs:
     name: "Allow Viewing System Logs"
     description: "Allows remote reading of the Home Assistant error log tail."
+  collect_host_metrics:
+    name: "Collect Host Metrics (CPU Temperature, Load, Network)"
+    description: "Reads read-only host metrics from /sys and /proc without escalating add-on privileges."
   backup_encryption_key:
     name: "Local Backup Encryption Key (.enc)"
     description: "Passphrase (min. 8 chars) used for client-side AES-256-GCM encryption. Never leaves your Home Assistant."

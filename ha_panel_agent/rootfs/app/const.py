@@ -1,7 +1,7 @@
 """Constants for the HA Panel Agent Home Assistant Add-on."""
 
 ADDON_NAME = "ha_panel_agent"
-ADDON_VERSION = "0.3.4"
+ADDON_VERSION = "0.3.5"
 AGENT_VERSION_HEADER = f"addon-{ADDON_VERSION}"
 
 DEFAULT_OPTIONS_PATH = "/data/options.json"
@@ -25,6 +25,7 @@ OPT_ALLOW_SERVICE_CALLS = "allow_service_calls"
 OPT_ALLOW_REMOTE_UPDATES = "allow_remote_updates"
 OPT_ALLOW_CLOUD_BACKUPS = "allow_cloud_backups"
 OPT_ALLOW_VIEW_LOGS = "allow_view_logs"
+OPT_COLLECT_HOST_METRICS = "collect_host_metrics"
 OPT_BACKUP_ENCRYPTION_KEY = "backup_encryption_key"
 OPT_LOG_LEVEL = "log_level"
 

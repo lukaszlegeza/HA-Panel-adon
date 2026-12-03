@@ -23,6 +23,9 @@ configuration:
   allow_view_logs:
     name: "Zezwól na podgląd logów systemowych"
     description: "Pozwala na odczyt końcówki dziennika błędów Home Assistant (home-assistant.log)."
+  collect_host_metrics:
+    name: "Zbieraj metryki hosta (temperatura CPU, obciążenie, sieć)"
+    description: "Odczytuje wyłącznie w trybie do odczytu podstawowe metryki systemowe z /sys i /proc bez rozszerzania uprawnień dodatku."
   backup_encryption_key:
     name: "Lokalny klucz szyfrowania backupów (.enc)"
     description: "Hasło (min. 8 znaków) używane do szyfrowania AES-256-GCM przed wysłaniem kopii zapasowej. Nigdy nie opuszcza HA."

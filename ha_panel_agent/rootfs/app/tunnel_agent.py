@@ -18,6 +18,7 @@ from .const import (
     INITIAL_BACKOFF_SECONDS,
     MAX_BACKOFF_SECONDS,
     OPT_BACKUP_ENCRYPTION_KEY,
+    OPT_COLLECT_HOST_METRICS,
     OPT_PAIRING_CODE,
     OPT_SERVER_URL,
     OPT_VERIFY_SSL,
@@ -33,6 +34,7 @@ from .crypto import (
     encrypt_backup_bytes,
 )
 from .ha_bridge import HABridgeError, HomeAssistantBridge
+from .host_metrics import collect_host_metrics
 from .state_store import CredentialsStore, PairedCredentials, hash_pairing_code
 
 _LOGGER = logging.getLogger(__name__)
@@ -173,7 +175,12 @@ class HAPanelAddonAgent:
         params: dict[str, Any],
         allowed_actions: list[str] | None,
     ) -> Any:
-        policy = LocalPolicyEvaluator(self.options)
+        allowed_flows = (
+            self.bridge.active_config_flow_ids()
+            if hasattr(self.bridge, "active_config_flow_ids")
+            else None
+        )
+        policy = LocalPolicyEvaluator(self.options, allowed_config_flow_ids=allowed_flows)
         policy.assert_allowed(method, params, allowed_actions)
 
         if method == "check_connection":
@@ -259,6 +266,25 @@ class HAPanelAddonAgent:
                 "sha256_checksum": compute_sha256(encrypted),
                 "encryption_algorithm": "AES-256-GCM",
             }
+        if method == "get_host_metrics":
+            if not bool(self.options.get(OPT_COLLECT_HOST_METRICS, True)):
+                return {
+                    "source": "addon_host",
+                    "disabled": True,
+                    "temperature_c": None,
+                    "temperature_available": False,
+                    "temperature_unavailable_reason": "Zbieranie metryk hosta jest wyłączone w konfiguracji dodatku (collect_host_metrics=false).",
+                }
+            return await asyncio.to_thread(collect_host_metrics)
+        if method == "fetch_ha_image":
+            return await self.bridge.fetch_ha_image(ha_session, params.get("path"))
+        if method == "upload_ha_image":
+            return await self.bridge.upload_ha_image(
+                ha_session,
+                filename=params.get("filename"),
+                content_b64=params.get("content_b64"),
+                content_type=params.get("content_type"),
+            )
 
         raise ValueError(f"Unsupported RPC method: {method}")
 

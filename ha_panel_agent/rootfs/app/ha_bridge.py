@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import logging
 import os
+import posixpath
+import time
 from typing import Any
+from urllib.parse import urlsplit
 
 import aiohttp
 
@@ -13,6 +17,16 @@ from .const import (
     DEFAULT_HA_CORE_API_URL,
     DEFAULT_HA_CORE_WS_URL,
     DEFAULT_SUPERVISOR_URL,
+)
+from .crypto import (
+    ALLOWED_CONFIG_FLOW_DOMAINS,
+    ALLOWED_FETCH_IMAGE_CONTENT_TYPES,
+    MAX_HA_IMAGE_BYTES,
+    is_valid_image_signature,
+    validate_flow_id,
+    validate_ha_image_path,
+    validate_ha_rest_request,
+    validate_upload_image_params,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -70,6 +84,47 @@ class HomeAssistantBridge:
         ).rstrip("/")
         self._timeout = aiohttp.ClientTimeout(total=timeout_seconds)
         self._bg_tasks: set[asyncio.Task[Any]] = set()
+        self._allowed_config_flows: dict[str, tuple[str, float]] = {}
+        self._config_flow_ttl_seconds = 600.0
+
+    def _prune_config_flows(self, now: float | None = None) -> None:
+        current = time.monotonic() if now is None else now
+        expired = [fid for fid, (_dom, exp) in self._allowed_config_flows.items() if exp <= current]
+        for fid in expired:
+            self._allowed_config_flows.pop(fid, None)
+
+    def active_config_flow_ids(self, domain: str = "systemmonitor") -> frozenset[str]:
+        self._prune_config_flows()
+        return frozenset(fid for fid, (dom, _exp) in self._allowed_config_flows.items() if dom == domain)
+
+    def _register_config_flow(self, flow_id: str, domain: str) -> None:
+        now = time.monotonic()
+        self._prune_config_flows(now)
+        if len(self._allowed_config_flows) >= 64:
+            oldest = min(self._allowed_config_flows.items(), key=lambda item: item[1][1])[0]
+            self._allowed_config_flows.pop(oldest, None)
+        self._allowed_config_flows[flow_id] = (domain, now + self._config_flow_ttl_seconds)
+
+    def _discard_config_flow(self, flow_id: str) -> None:
+        self._allowed_config_flows.pop(flow_id, None)
+
+    @staticmethod
+    def _build_safe_same_origin_url(base_url: str, relative_path: str) -> str:
+        base_clean = base_url.rstrip("/")
+        url = f"{base_clean}{relative_path}"
+        base_parts = urlsplit(base_clean)
+        target_parts = urlsplit(url)
+        if (
+            target_parts.scheme != base_parts.scheme
+            or target_parts.netloc != base_parts.netloc
+            or target_parts.query
+            or target_parts.fragment
+        ):
+            raise HABridgeError("api_error", "Niedozwolony docelowy adres URL zapytania do HA.")
+        expected_path = f"{base_parts.path.rstrip('/')}{relative_path}"
+        if target_parts.path != expected_path or posixpath.normpath(target_parts.path) != expected_path:
+            raise HABridgeError("api_error", "Wykryto próbę normalizacji ścieżki URL poza dozwolony zakres.")
+        return url
 
     def _headers(self) -> dict[str, str]:
         return {
@@ -95,7 +150,13 @@ class HomeAssistantBridge:
                 headers=self._headers(),
                 json=json_body,
                 timeout=timeout or self._timeout,
+                allow_redirects=False,
             ) as resp:
+                if 300 <= resp.status < 400:
+                    raise HABridgeError(
+                        "api_error",
+                        f"HA Core API zwrócił niedozwolone przekierowanie HTTP {resp.status}.",
+                    )
                 if resp.status in (401, 403):
                     raise HABridgeError("auth_error", "Home Assistant Core odrzucił SUPERVISOR_TOKEN.")
                 if resp.status >= 400:
@@ -439,15 +500,49 @@ class HomeAssistantBridge:
         path: str,
         json_body: dict[str, Any] | None = None,
     ) -> Any:
-        clean = path.lstrip("/")
-        if clean.startswith("api/"):
-            clean = clean.removeprefix("api/")
-        return await self._rest_json(
+        try:
+            http_method, clean_path, category = validate_ha_rest_request(
+                method,
+                path,
+                json_body,
+                allowed_config_flow_ids=self.active_config_flow_ids(),
+            )
+        except ValueError as exc:
+            raise HABridgeError("api_error", str(exc)) from exc
+
+        self._build_safe_same_origin_url(self._core_api_url, f"/{clean_path}")
+        res = await self._rest_json(
             session,
-            method.upper(),
-            f"/{clean}",
+            http_method,
+            f"/{clean_path}",
             json_body=json_body,
         )
+
+        if category == "config_flow_start" and isinstance(res, dict):
+            resp_handler = res.get("handler")
+            if resp_handler is not None and str(resp_handler) not in ALLOWED_CONFIG_FLOW_DOMAINS:
+                raise HABridgeError("api_error", "Nieoczekiwana domena kreatora integracji w odpowiedzi HA.")
+            flow_id_raw = res.get("flow_id")
+            if flow_id_raw and res.get("type") not in ("create_entry", "abort"):
+                try:
+                    valid_fid = validate_flow_id(str(flow_id_raw))
+                except ValueError as exc:
+                    raise HABridgeError("api_error", str(exc)) from exc
+                self._register_config_flow(valid_fid, str((json_body or {}).get("handler") or "systemmonitor"))
+
+        elif category == "config_flow_step":
+            step_flow_id = clean_path.rsplit("/", 1)[1]
+            if http_method == "DELETE":
+                self._discard_config_flow(step_flow_id)
+            elif isinstance(res, dict):
+                resp_handler = res.get("handler")
+                if resp_handler is not None and str(resp_handler) not in ALLOWED_CONFIG_FLOW_DOMAINS:
+                    self._discard_config_flow(step_flow_id)
+                    raise HABridgeError("api_error", "Nieoczekiwana domena kreatora integracji w odpowiedzi HA.")
+                if res.get("type") in ("create_entry", "abort"):
+                    self._discard_config_flow(step_flow_id)
+
+        return res
 
     async def supervisor_action(
         self,
@@ -487,3 +582,128 @@ class HomeAssistantBridge:
             raise
         except (aiohttp.ClientError, TimeoutError) as exc:
             raise HABridgeError("connection_error", f"Błąd Supervisor API: {exc}") from exc
+
+    async def fetch_ha_image(
+        self,
+        session: aiohttp.ClientSession,
+        picture_path: str,
+    ) -> dict[str, Any] | None:
+        """Read avatar image bytes from HA Core (`/api/image/serve/...` or `/local/...`, max 2 MB)."""
+        try:
+            clean = validate_ha_image_path(picture_path)
+        except ValueError as exc:
+            raise HABridgeError("api_error", str(exc)) from exc
+
+        core_root = self._core_api_url.removesuffix("/api")
+        url = self._build_safe_same_origin_url(core_root, clean)
+        try:
+            async with session.get(
+                url,
+                headers={"Authorization": f"Bearer {self._token}"},
+                timeout=self._timeout,
+                allow_redirects=False,
+            ) as resp:
+                if 300 <= resp.status < 400:
+                    raise HABridgeError(
+                        "api_error",
+                        f"Odrzucono przekierowanie (HTTP {resp.status}) podczas pobierania obrazu HA.",
+                    )
+                if resp.status >= 400:
+                    return None
+
+                raw_ctype = None
+                content_length = None
+                for hdr_k, hdr_v in resp.headers.items():
+                    low_k = hdr_k.lower()
+                    if low_k == "content-type" and raw_ctype is None:
+                        raw_ctype = hdr_v
+                    elif low_k == "content-length" and content_length is None:
+                        content_length = hdr_v
+
+                ctype = (raw_ctype or "").split(";")[0].strip().lower()
+                if ctype not in ALLOWED_FETCH_IMAGE_CONTENT_TYPES:
+                    raise HABridgeError(
+                        "api_error",
+                        f"Niedozwolony typ zawartości odpowiedzi obrazu HA: '{ctype or 'brak'}'.",
+                    )
+
+                if content_length is not None:
+                    try:
+                        parsed_len = int(content_length)
+                    except ValueError as exc:
+                        raise HABridgeError("api_error", "Nieprawidłowy nagłówek Content-Length odpowiedzi obrazu HA.") from exc
+                    if parsed_len < 0 or parsed_len > MAX_HA_IMAGE_BYTES:
+                        raise HABridgeError("api_error", "Obraz HA przekracza maksymalny rozmiar 2 MB.")
+
+                content_stream = getattr(resp, "content", None)
+                if content_stream is not None and hasattr(content_stream, "iter_chunked"):
+                    chunks: list[bytes] = []
+                    total = 0
+                    async for chunk in content_stream.iter_chunked(64 * 1024):
+                        total += len(chunk)
+                        if total > MAX_HA_IMAGE_BYTES:
+                            raise HABridgeError("api_error", "Obraz HA przekracza maksymalny rozmiar 2 MB.")
+                        chunks.append(chunk)
+                    raw = b"".join(chunks)
+                else:
+                    raw = await resp.read()
+                    if len(raw) > MAX_HA_IMAGE_BYTES:
+                        raise HABridgeError("api_error", "Obraz HA przekracza maksymalny rozmiar 2 MB.")
+
+                if not is_valid_image_signature(ctype, raw):
+                    raise HABridgeError("api_error", "Odpowiedź z HA nie zawiera poprawnego pliku obrazu.")
+
+                return {
+                    "content_b64": base64.b64encode(raw).decode("ascii"),
+                    "content_type": ctype,
+                }
+        except HABridgeError:
+            raise
+        except (aiohttp.ClientError, TimeoutError) as exc:
+            raise HABridgeError("connection_error", f"Błąd pobierania zdjęcia z HA: {exc}") from exc
+
+    async def upload_ha_image(
+        self,
+        session: aiohttp.ClientSession,
+        *,
+        filename: str,
+        content_b64: str,
+        content_type: str,
+    ) -> dict[str, Any]:
+        """Upload avatar image to HA Core `/api/image` (PNG/JPEG/WEBP, max 2 MB)."""
+        try:
+            clean_filename, clean_ctype, raw = validate_upload_image_params(
+                filename=filename,
+                content_type=content_type,
+                content_b64=content_b64,
+            )
+        except ValueError as exc:
+            raise HABridgeError("api_error", str(exc)) from exc
+
+        form = aiohttp.FormData()
+        form.add_field("file", raw, filename=clean_filename, content_type=clean_ctype)
+        url = self._build_safe_same_origin_url(self._core_api_url, "/image")
+        try:
+            async with session.post(
+                url,
+                headers={"Authorization": f"Bearer {self._token}"},
+                data=form,
+                timeout=aiohttp.ClientTimeout(total=25.0),
+                allow_redirects=False,
+            ) as resp:
+                if 300 <= resp.status < 400:
+                    raise HABridgeError(
+                        "api_error",
+                        f"Odrzucono przekierowanie (HTTP {resp.status}) podczas przesyłania zdjęcia do HA.",
+                    )
+                if resp.status in (401, 403):
+                    raise HABridgeError("auth_error", "Home Assistant Core odrzucił uprawnienia dla /api/image.")
+                if resp.status >= 400:
+                    body = await resp.text()
+                    raise HABridgeError("api_error", f"HA /api/image HTTP {resp.status}: {body[:250]}")
+                data = await resp.json()
+                return dict(data) if isinstance(data, dict) else {}
+        except HABridgeError:
+            raise
+        except (aiohttp.ClientError, TimeoutError) as exc:
+            raise HABridgeError("connection_error", f"Błąd przesyłania zdjęcia do HA: {exc}") from exc
