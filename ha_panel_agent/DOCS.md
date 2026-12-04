@@ -15,10 +15,12 @@ Dodatek **HA Panel Agent** łączy Twoją instancję Home Assistant OS / Supervi
 
 - **Domyślny tryb tylko do odczytu (`read_only_mode: true`):** po instalacji nikt z zewnątrz nie może wywoływać usług, zmieniać automatyzacji ani uruchamiać aktualizacji, dopóki sam lokalnie tego nie odblokujesz.
 - **Lokalne przełączniki uprawnień:**
-  - `allow_service_calls` — zezwala na wywoływanie usług HA i sterowanie encjami/automatyzacjami.
+  - `allow_service_calls` — zezwala na wywoływanie usług HA i sterowanie encjami/automatyzacjami (w tym zmianę udostępnienia encji Asystentowi `homeassistant/expose_entity` przy wyłączonym `read_only_mode`).
   - `allow_remote_updates` — zezwala na instalowanie aktualizacji (`update.*`).
   - `allow_cloud_backups` — zezwala na wykonywanie i wysyłanie zaszyfrowanych kopii zapasowych `.enc`.
   - `allow_view_logs` — zezwala na podgląd dziennika błędów HA.
+- **Tylko do odczytu dla Asystenta głosowego (od 0.3.6):**
+  - Komendy odczytu `homeassistant/expose_entity/list`, `config/entity_registry/get`, `assist_pipeline/pipeline_debug/list` oraz `assist_pipeline/pipeline_debug/get` są dozwolone także w `read_only_mode: true` ze ścisłą walidacją parametrów.
 - **Szyfrowanie kopii zapasowych po stronie klienta (`backup_encryption_key`):**
   - Hasło o długości min. 8 znaków pozostaje wyłącznie w Twoim Home Assistancie.
   - Kopie zapasowe są szyfrowane lokalnie algorytmem **AES-256-GCM** przed wysłaniem do HA Panel.

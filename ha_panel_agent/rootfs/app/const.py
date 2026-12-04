@@ -1,7 +1,7 @@
 """Constants for the HA Panel Agent Home Assistant Add-on."""
 
 ADDON_NAME = "ha_panel_agent"
-ADDON_VERSION = "0.3.5"
+ADDON_VERSION = "0.3.6"
 AGENT_VERSION_HEADER = f"addon-{ADDON_VERSION}"
 
 DEFAULT_OPTIONS_PATH = "/data/options.json"

@@ -50,6 +50,12 @@ ALLOWED_FETCH_IMAGE_CONTENT_TYPES = frozenset(
 )
 ALLOWED_UPLOAD_IMAGE_CONTENT_TYPES = frozenset({"image/png", "image/jpeg", "image/webp"})
 ALLOWED_CONFIG_FLOW_DOMAINS = frozenset({"systemmonitor"})
+ALLOWED_EXPOSE_ASSISTANTS = frozenset({"conversation", "cloud.alexa", "cloud.google_assistant"})
+MAX_EXPOSE_ENTITY_IDS = 100
+
+_HA_ENTITY_ID_RE = re.compile(r"^[a-z0-9_]{1,64}\.[a-z0-9_]{1,128}$")
+_PIPELINE_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
+_PIPELINE_RUN_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 
 _HA_IMAGE_SERVE_RE = re.compile(
     r"^/api/image/serve/[A-Za-z0-9_-]{1,128}/(?:original|[0-9]{1,4}x[0-9]{1,4})$"
@@ -169,6 +175,140 @@ def validate_flow_id(flow_id: Any) -> str:
     if not isinstance(flow_id, str) or _has_control_chars(flow_id) or not _FLOW_ID_RE.fullmatch(flow_id):
         raise ValueError("Nieprawidłowy identyfikator flow_id.")
     return flow_id
+
+
+def validate_ws_command_params(command_type: str, params: Any) -> dict[str, Any]:
+    """Strictly validate parameters for voice-assistant / entity-registry WebSocket commands.
+
+    Enforces exact allowed keys, types, regex patterns, and list size bounds.
+    """
+    if params is None:
+        ws_params: dict[str, Any] = {}
+    elif isinstance(params, dict):
+        ws_params = params
+    else:
+        raise ValueError(f"Parametry komendy WebSocket '{command_type}' muszą być słownikiem.")
+
+    if command_type == "homeassistant/expose_entity/list":
+        if ws_params:
+            raise ValueError("Komenda 'homeassistant/expose_entity/list' nie przyjmuje dodatkowych parametrów.")
+        return {}
+
+    if command_type == "config/entity_registry/get":
+        extra = set(ws_params.keys()) - {"entity_id"}
+        if extra:
+            raise ValueError(
+                f"Komenda 'config/entity_registry/get' otrzymała niedozwolone parametry: {', '.join(sorted(extra))}."
+            )
+        entity_id = ws_params.get("entity_id")
+        if (
+            not isinstance(entity_id, str)
+            or _has_control_chars(entity_id)
+            or not _HA_ENTITY_ID_RE.fullmatch(entity_id)
+        ):
+            raise ValueError("Parametr 'entity_id' dla 'config/entity_registry/get' jest nieprawidłowy.")
+        return {"entity_id": entity_id}
+
+    if command_type == "assist_pipeline/pipeline_debug/list":
+        extra = set(ws_params.keys()) - {"pipeline_id"}
+        if extra:
+            raise ValueError(
+                "Komenda 'assist_pipeline/pipeline_debug/list' otrzymała niedozwolone parametry: "
+                + ", ".join(sorted(extra))
+            )
+        pipeline_id = ws_params.get("pipeline_id")
+        if (
+            not isinstance(pipeline_id, str)
+            or _has_control_chars(pipeline_id)
+            or ".." in pipeline_id
+            or not _PIPELINE_ID_RE.fullmatch(pipeline_id)
+        ):
+            raise ValueError("Parametr 'pipeline_id' dla 'assist_pipeline/pipeline_debug/list' jest nieprawidłowy.")
+        return {"pipeline_id": pipeline_id}
+
+    if command_type == "assist_pipeline/pipeline_debug/get":
+        extra = set(ws_params.keys()) - {"pipeline_id", "pipeline_run_id"}
+        if extra:
+            raise ValueError(
+                "Komenda 'assist_pipeline/pipeline_debug/get' otrzymała niedozwolone parametry: "
+                + ", ".join(sorted(extra))
+            )
+        pipeline_id = ws_params.get("pipeline_id")
+        pipeline_run_id = ws_params.get("pipeline_run_id")
+        if (
+            not isinstance(pipeline_id, str)
+            or _has_control_chars(pipeline_id)
+            or ".." in pipeline_id
+            or not _PIPELINE_ID_RE.fullmatch(pipeline_id)
+        ):
+            raise ValueError("Parametr 'pipeline_id' dla 'assist_pipeline/pipeline_debug/get' jest nieprawidłowy.")
+        if (
+            not isinstance(pipeline_run_id, str)
+            or _has_control_chars(pipeline_run_id)
+            or not _PIPELINE_RUN_ID_RE.fullmatch(pipeline_run_id)
+        ):
+            raise ValueError(
+                "Parametr 'pipeline_run_id' dla 'assist_pipeline/pipeline_debug/get' jest nieprawidłowy."
+            )
+        return {"pipeline_id": pipeline_id, "pipeline_run_id": pipeline_run_id}
+
+    if command_type == "homeassistant/expose_entity":
+        expected_keys = {"assistants", "entity_ids", "should_expose"}
+        keys = set(ws_params.keys())
+        extra = keys - expected_keys
+        missing = expected_keys - keys
+        if extra:
+            raise ValueError(
+                f"Komenda 'homeassistant/expose_entity' otrzymała niedozwolone parametry: {', '.join(sorted(extra))}."
+            )
+        if missing:
+            raise ValueError(
+                f"Komenda 'homeassistant/expose_entity' wymaga parametrów: {', '.join(sorted(missing))}."
+            )
+
+        raw_assistants = ws_params.get("assistants")
+        if not isinstance(raw_assistants, list) or not raw_assistants or len(raw_assistants) > len(ALLOWED_EXPOSE_ASSISTANTS):
+            raise ValueError("Parametr 'assistants' musi być niepustą listą dozwolonych asystentów HA.")
+        clean_assistants: list[str] = []
+        for item in raw_assistants:
+            if not isinstance(item, str) or item not in ALLOWED_EXPOSE_ASSISTANTS:
+                raise ValueError(f"Niedozwolony asystent w 'homeassistant/expose_entity': {item!r}.")
+            if item not in clean_assistants:
+                clean_assistants.append(item)
+
+        raw_entity_ids = ws_params.get("entity_ids")
+        if (
+            not isinstance(raw_entity_ids, list)
+            or not raw_entity_ids
+            or len(raw_entity_ids) > MAX_EXPOSE_ENTITY_IDS
+        ):
+            raise ValueError(
+                f"Parametr 'entity_ids' musi być niepustą listą od 1 do {MAX_EXPOSE_ENTITY_IDS} encji."
+            )
+        clean_entity_ids: list[str] = []
+        seen_eids: set[str] = set()
+        for eid in raw_entity_ids:
+            if (
+                not isinstance(eid, str)
+                or _has_control_chars(eid)
+                or not _HA_ENTITY_ID_RE.fullmatch(eid)
+            ):
+                raise ValueError("Lista 'entity_ids' zawiera nieprawidłowy identyfikator encji HA.")
+            if eid not in seen_eids:
+                seen_eids.add(eid)
+                clean_entity_ids.append(eid)
+
+        should_expose = ws_params.get("should_expose")
+        if type(should_expose) is not bool:
+            raise ValueError("Parametr 'should_expose' musi być wartością logiczną (bool).")
+
+        return {
+            "assistants": clean_assistants,
+            "entity_ids": clean_entity_ids,
+            "should_expose": should_expose,
+        }
+
+    return dict(ws_params)
 
 
 def validate_ha_rest_request(
@@ -466,6 +606,7 @@ class LocalPolicyEvaluator:
 
         elif method == "ws_command":
             cmd_type = str(p.get("command_type") or "")
+            ws_params = p.get("params")
             read_only_cmds = {
                 "search/related",
                 "config/auth/list",
@@ -474,9 +615,13 @@ class LocalPolicyEvaluator:
                 "backup/agents/info",
                 "config/area_registry/list",
                 "config/entity_registry/list",
+                "config/entity_registry/get",
                 "zone/list",
                 "config/label_registry/list",
+                "homeassistant/expose_entity/list",
                 "assist_pipeline/pipeline/list",
+                "assist_pipeline/pipeline_debug/list",
+                "assist_pipeline/pipeline_debug/get",
                 "stt/engine/list",
                 "tts/engine/list",
                 "conversation/agent/list",
@@ -491,6 +636,7 @@ class LocalPolicyEvaluator:
                 "config/area_registry/update",
                 "config/area_registry/delete",
                 "config/entity_registry/update",
+                "homeassistant/expose_entity",
                 "config/auth/create",
                 "config/auth/update",
                 "config/auth/delete",
@@ -508,6 +654,10 @@ class LocalPolicyEvaluator:
                 "lovelace/config/save",
             }
             if cmd_type in read_only_cmds:
+                try:
+                    validate_ws_command_params(cmd_type, ws_params)
+                except ValueError as exc:
+                    raise LocalPolicyError(str(exc)) from exc
                 return
             if cmd_type not in write_cmds:
                 raise LocalPolicyError(f"Komenda WebSocket '{cmd_type}' nie jest dozwolona przez agenta.")
@@ -517,6 +667,10 @@ class LocalPolicyEvaluator:
                 )
             if allowed_actions is not None and "control_entities" not in allowed_actions:
                 raise LocalPolicyError("Brak uprawnienia 'control_entities'.", code="permission_denied")
+            try:
+                validate_ws_command_params(cmd_type, ws_params)
+            except ValueError as exc:
+                raise LocalPolicyError(str(exc)) from exc
 
         elif method == "ha_rest":
             raw_method = p.get("method")

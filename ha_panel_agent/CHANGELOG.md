@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.6
+- Rozszerzono białą listę komend WebSocket tylko do odczytu o obsługę podglądu udostępnionych encji Asystenta, aliasów z rejestru encji oraz diagnostyki przebiegów Assist Pipeline: `homeassistant/expose_entity/list`, `config/entity_registry/get`, `assist_pipeline/pipeline_debug/list`, `assist_pipeline/pipeline_debug/get` (z rygorystyczną walidacją parametrów).
+- Dodano komendę zapisu `homeassistant/expose_entity` do białej listy zapisu (wymaga `read_only_mode: false`, `allow_service_calls: true` oraz uprawnienia `control_entities`) ze ścisłą walidacją listy asystentów (`conversation`, `cloud.alexa`, `cloud.google_assistant`), formatu `entity_ids` (limit 100) oraz logicznego typu `should_expose`.
+
 ## 0.3.5
 - Dodano moduł `host_metrics.py` oraz komendę RPC `get_host_metrics` (tylko do odczytu, bez rozszerzania uprawnień dodatku) zbierającą brakujące metryki hosta (temperatura CPU z `/sys/class/thermal` i `/sys/class/hwmon`, obciążenie, CPU/RAM/dysk, sieć, uptime) z jawnym komunikatem, gdy sprzęt nie udostępnia czujnika temperatury.
 - Dodano opcję konfiguracji `collect_host_metrics` (domyślnie `true`).

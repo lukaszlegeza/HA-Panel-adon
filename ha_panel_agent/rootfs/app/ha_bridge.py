@@ -27,6 +27,7 @@ from .crypto import (
     validate_ha_image_path,
     validate_ha_rest_request,
     validate_upload_image_params,
+    validate_ws_command_params,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -490,7 +491,11 @@ class HomeAssistantBridge:
         command_type: str,
         params: dict[str, Any] | None = None,
     ) -> Any:
-        results = await self._ws_batch(session, [(command_type, dict(params or {}))])
+        try:
+            validated_params = validate_ws_command_params(command_type, params)
+        except ValueError as exc:
+            raise HABridgeError("api_error", str(exc)) from exc
+        results = await self._ws_batch(session, [(command_type, validated_params)])
         return results[0] if results else None
 
     async def ha_rest(

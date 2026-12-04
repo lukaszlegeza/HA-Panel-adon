@@ -560,9 +560,9 @@ def test_addon_v035_host_metrics_policy_and_minimal_privileges(tmp_path: Path) -
     from ha_panel_addon.const import ADDON_VERSION
     from ha_panel_addon.host_metrics import collect_host_metrics
 
-    assert ADDON_VERSION == "0.3.5"
+    assert ADDON_VERSION == "0.3.6"
     config_yaml = (ADDON_DIR / "config.yaml").read_text(encoding="utf-8")
-    assert 'version: "0.3.5"' in config_yaml
+    assert 'version: "0.3.6"' in config_yaml
     assert "collect_host_metrics: true" in config_yaml
     # Ensure NO privilege escalation was added to config.yaml!
     for forbidden in ("privileged:", "full_access: true", "host_pid: true", "devices:"):
@@ -1109,6 +1109,174 @@ def test_config_entries_flow_only_systemmonitor_and_read_only(
     redir_session = _FakeSession(lambda *_a: _FakeResp(302, {}))
     with pytest.raises(HABridgeError, match="przekierowanie"):
         asyncio.run(rw_agent.handle_rpc(redir_session, "ha_rest", start_req, ["control_entities"]))  # type: ignore[arg-type]
+
+
+def test_addon_v036_voice_assistant_ws_commands_and_strict_validation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _ensure_aiohttp_stub(monkeypatch)
+    from ha_panel_addon.const import ADDON_VERSION
+    from ha_panel_addon.ha_bridge import HABridgeError, HomeAssistantBridge
+
+    assert ADDON_VERSION == "0.3.6"
+    changelog = (ADDON_DIR / "CHANGELOG.md").read_text(encoding="utf-8")
+    assert "## 0.3.6" in changelog
+
+    ro = LocalPolicyEvaluator({"read_only_mode": True, "allow_service_calls": False})
+    rw_no_svc = LocalPolicyEvaluator({"read_only_mode": False, "allow_service_calls": False})
+    rw = LocalPolicyEvaluator({"read_only_mode": False, "allow_service_calls": True})
+
+    # 1. Read-only voice/registry commands allowed even in read_only_mode with valid params
+    ro.assert_allowed("ws_command", {"command_type": "homeassistant/expose_entity/list", "params": {}})
+    ro.assert_allowed(
+        "ws_command",
+        {"command_type": "config/entity_registry/get", "params": {"entity_id": "light.salon"}},
+    )
+    ro.assert_allowed(
+        "ws_command",
+        {"command_type": "assist_pipeline/pipeline_debug/list", "params": {"pipeline_id": "01JABCDEF1234567890"}},
+    )
+    ro.assert_allowed(
+        "ws_command",
+        {
+            "command_type": "assist_pipeline/pipeline_debug/list",
+            "params": {"pipeline_id": "conversation.home_assistant"},
+        },
+    )
+    ro.assert_allowed(
+        "ws_command",
+        {
+            "command_type": "assist_pipeline/pipeline_debug/get",
+            "params": {"pipeline_id": "01JABCDEF1234567890", "pipeline_run_id": "01JRUN987654321"},
+        },
+    )
+
+    # 2. Invalid params on read-only commands rejected
+    bad_read_cases: list[dict[str, Any]] = [
+        {"command_type": "homeassistant/expose_entity/list", "params": {"extra": True}},
+        {"command_type": "config/entity_registry/get", "params": {}},
+        {"command_type": "config/entity_registry/get", "params": {"entity_id": "INVALID.ENTITY"}},
+        {"command_type": "config/entity_registry/get", "params": {"entity_id": "../secret"}},
+        {"command_type": "config/entity_registry/get", "params": {"entity_id": "light.salon", "extra": 1}},
+        {"command_type": "assist_pipeline/pipeline_debug/list", "params": {}},
+        {"command_type": "assist_pipeline/pipeline_debug/list", "params": {"pipeline_id": "../etc"}},
+        {"command_type": "assist_pipeline/pipeline_debug/list", "params": {"pipeline_id": "p1", "extra": "x"}},
+        {"command_type": "assist_pipeline/pipeline_debug/get", "params": {"pipeline_id": "p1"}},
+        {
+            "command_type": "assist_pipeline/pipeline_debug/get",
+            "params": {"pipeline_id": "p1", "pipeline_run_id": "run/../../bad"},
+        },
+        {
+            "command_type": "assist_pipeline/pipeline_debug/get",
+            "params": {"pipeline_id": "p1", "pipeline_run_id": "r1", "extra": 1},
+        },
+    ]
+    for case in bad_read_cases:
+        with pytest.raises(LocalPolicyError):
+            ro.assert_allowed("ws_command", case)
+
+    # 3. Write command homeassistant/expose_entity enforces local switches, RBAC, and strict schema
+    valid_expose = {
+        "command_type": "homeassistant/expose_entity",
+        "params": {
+            "assistants": ["conversation"],
+            "entity_ids": ["light.salon", "switch.lampa_biurko"],
+            "should_expose": True,
+        },
+    }
+    with pytest.raises(LocalPolicyError):
+        ro.assert_allowed("ws_command", valid_expose, allowed_actions=["control_entities"])
+    with pytest.raises(LocalPolicyError):
+        rw_no_svc.assert_allowed("ws_command", valid_expose, allowed_actions=["control_entities"])
+    with pytest.raises(LocalPolicyError) as exc_perm:
+        rw.assert_allowed("ws_command", valid_expose, allowed_actions=["view_overview"])
+    assert exc_perm.value.code == "permission_denied"
+
+    # Allowed when read_only_mode=False, allow_service_calls=True, control_entities granted
+    rw.assert_allowed("ws_command", valid_expose, allowed_actions=["control_entities"])
+
+    bad_expose_params: list[Any] = [
+        None,
+        "not-a-dict",
+        {},
+        {"assistants": ["conversation"], "entity_ids": ["light.salon"]},  # missing should_expose
+        {
+            "assistants": ["conversation"],
+            "entity_ids": ["light.salon"],
+            "should_expose": True,
+            "extra": "nope",
+        },
+        {"assistants": [], "entity_ids": ["light.salon"], "should_expose": True},
+        {"assistants": ["unknown_assistant"], "entity_ids": ["light.salon"], "should_expose": True},
+        {"assistants": "conversation", "entity_ids": ["light.salon"], "should_expose": True},
+        {"assistants": ["conversation"], "entity_ids": [], "should_expose": True},
+        {"assistants": ["conversation"], "entity_ids": ["bad entity id"], "should_expose": True},
+        {"assistants": ["conversation"], "entity_ids": ["light.UPPER"], "should_expose": True},
+        {
+            "assistants": ["conversation"],
+            "entity_ids": [f"light.e_{i}" for i in range(101)],
+            "should_expose": True,
+        },
+        {"assistants": ["conversation"], "entity_ids": ["light.salon"], "should_expose": 1},
+        {"assistants": ["conversation"], "entity_ids": ["light.salon"], "should_expose": "true"},
+        {"assistants": ["conversation"], "entity_ids": ["light.salon"], "should_expose": None},
+    ]
+    bridge = HomeAssistantBridge(token="sup-token")
+    ws_called: list[Any] = []
+
+    async def _fake_ws_batch(_session: Any, commands: list[tuple[str, dict[str, Any]]], **_kw: Any) -> list[Any]:
+        ws_called.extend(commands)
+        return [{"changed_entity_ids": ["light.salon"]}]
+
+    monkeypatch.setattr(bridge, "_ws_batch", _fake_ws_batch)
+
+    for bad_p in bad_expose_params:
+        with pytest.raises(LocalPolicyError):
+            rw.assert_allowed(
+                "ws_command",
+                {"command_type": "homeassistant/expose_entity", "params": bad_p},
+                allowed_actions=["control_entities"],
+            )
+        with pytest.raises(HABridgeError):
+            asyncio.run(bridge.ws_command(SimpleNamespace(), "homeassistant/expose_entity", bad_p))  # type: ignore[arg-type]
+
+    assert ws_called == []
+
+    # Valid call passes through bridge.ws_command with deduplicated entity_ids
+    res = asyncio.run(
+        bridge.ws_command(
+            SimpleNamespace(),  # type: ignore[arg-type]
+            "homeassistant/expose_entity",
+            {
+                "assistants": ["conversation"],
+                "entity_ids": ["light.salon", "light.salon"],
+                "should_expose": False,
+            },
+        )
+    )
+    assert res == {"changed_entity_ids": ["light.salon"]}
+    assert ws_called == [
+        (
+            "homeassistant/expose_entity",
+            {
+                "assistants": ["conversation"],
+                "entity_ids": ["light.salon"],
+                "should_expose": False,
+            },
+        )
+    ]
+
+    # Ensure unrelated commands (e.g. expose_new_entities/set, entity_registry/remove) were NOT widened
+    for forbidden_cmd in (
+        "homeassistant/expose_new_entities/set",
+        "homeassistant/expose_new_entities/get",
+        "config/entity_registry/remove",
+        "assist_pipeline/run",
+        "assist_pipeline/device/capture",
+    ):
+        with pytest.raises(LocalPolicyError):
+            rw.assert_allowed("ws_command", {"command_type": forbidden_cmd}, allowed_actions=["control_entities"])
+
 
 
 
