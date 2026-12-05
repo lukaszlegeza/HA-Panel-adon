@@ -31,6 +31,7 @@ Dodatek **HA Panel Agent** łączy Twoją instancję Home Assistant OS / Supervi
   - `access_updates` (`read` / `read_action`) — podgląd i instalacja aktualizacji HA oraz dodatków Supervisor.
   - `access_backups` (`read` / `read_action`) — podgląd konfiguracji kopii oraz tworzenie i wysyłka zaszyfrowanych kopii `.enc`.
   - `access_ai_models` (`read` / `read_action_edit`) — status (`ai_models_status` z polami `adopted` i `manual_candidate`), przejęcie ręcznej integracji Ollama (`ai_models_adopt` bez zmian w HA, wyłącznie gdy znormalizowany adres wpisu odpowiada `<server_url>/ollama`) oraz podpinanie/odpinanie modelu językowego HA Panel (ochrona błędem `manual_integration_exists`, usuwanie tylko wpisów utworzonych lub przejętych przez dodatek; HA musi osiągać `server_url` i ufać jego certyfikatowi).
+  - Ten sam poziom obejmuje głos (`ai_voice_status`, `ai_voice_apply`, `ai_voice_remove`): dodatek tworzy integrację Wyoming wskazującą na własne porty 10200 (Piper, TTS) i 10300 (Whisper, STT), nieopublikowane na hoście, i przekazuje dźwięk do panelu przez `WSS <server_url>/ws/voice/{tts|stt}` z sekretem instancji. Port przyjmuje połączenia tylko, gdy dany model jest podpięty.
   - `access_logs` (`off` / `read`) — podgląd końcówki dziennika błędów HA (`home-assistant.log`).
   - `access_metrics` (`off` / `read`) — odczyt metryk sprzętowych hosta z `/sys` i `/proc` bez podnoszenia uprawnień kontenera.
   - `access_ha_users` (`read` / `read_action_edit`) — lista użytkowników, osób i zdjęć profilowych oraz ich edycja/tworzenie/usuwanie.

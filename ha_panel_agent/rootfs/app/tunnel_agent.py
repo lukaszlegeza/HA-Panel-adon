@@ -14,6 +14,7 @@ from typing import Any
 import aiohttp
 
 from .ai_models import AIModelsManager
+from .voice_bridge import VOICE_WS_PATH, VoiceBridge
 from .const import (
     ACCESS_READ_ACTION_EDIT,
     AI_MODELS_STATE_FILENAME,
@@ -30,6 +31,7 @@ from .const import (
 )
 from .crypto import (
     validate_adopt_params,
+    validate_voice_params,
     validate_apply_params,
     AntiReplayValidator,
     BackupCryptoError,
@@ -349,6 +351,23 @@ class HAPanelAddonAgent:
             )
         if method == "ai_models_remove":
             return await self.ai_models.remove(ha_session)
+        if method in ("ai_voice_status", "ai_voice_apply", "ai_voice_remove"):
+            if method == "ai_voice_apply":
+                kind = validate_voice_params(params)
+                info = (await self.bridge.get_supervisor_endpoint(ha_session, "addons/self/info")).get("data")
+                host = str(info.get("hostname") or "") if isinstance(info, dict) else ""
+                if not host:
+                    raise HABridgeError("api_error", "Supervisor nie podał nazwy hosta dodatku.")
+                voice = await self.ai_models.apply_voice(ha_session, kind=kind, host=host)
+            elif method == "ai_voice_remove":
+                voice = await self.ai_models.remove_voice(ha_session, kind=validate_voice_params(params))
+            else:
+                voice = await self.ai_models.voice_status(ha_session)
+            return {
+                "voice": voice,
+                "access_level": policy.effective_level("ai_models"),
+                "writable": policy.has_level("ai_models", ACCESS_READ_ACTION_EDIT),
+            }
         if method == "read_custom_sentences":
             try:
                 data = await asyncio.to_thread(read_custom_sentences_file, self._ha_config_dir)
@@ -515,6 +534,12 @@ class HAPanelAddonAgent:
                 }
             )
 
+    def _voice_endpoint(self, kind: str) -> tuple[str, str] | None:
+        creds = self.store.load()
+        if creds is None:
+            return None
+        return to_ws_url(creds.server_url, VOICE_WS_PATH + kind), creds.instance_secret
+
     async def run_forever(self) -> None:
         ext_connector = aiohttp.TCPConnector(ssl=self.verify_ssl)
         ha_connector = aiohttp.TCPConnector()
@@ -540,6 +565,8 @@ class HAPanelAddonAgent:
             if creds is None or self._stop_event.is_set():
                 return
 
+            voice_bridge = VoiceBridge(enabled=self.ai_models.voice_enabled, endpoint=self._voice_endpoint)
+            await voice_bridge.start(ext_session)
             ws_url = to_ws_url(creds.server_url, creds.ws_path)
             backoff = INITIAL_BACKOFF_SECONDS
 
@@ -613,3 +640,5 @@ class HAPanelAddonAgent:
                 except TimeoutError:
                     pass
                 backoff = min(backoff * 2, MAX_BACKOFF_SECONDS)
+
+            await voice_bridge.stop()

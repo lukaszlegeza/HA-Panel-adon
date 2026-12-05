@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.12
+
+- Podpinanie z panelu syntezy mowy (Piper) i rozpoznawania mowy (Whisper) przez integrację Wyoming. Dźwięk idzie z Home Assistant do dodatku, a dalej szyfrowanym WebSocketem do panelu; porty 10200 i 10300 nie są publikowane na hoście. Istniejące integracje Wyoming są tylko zgłaszane do panelu, dodatek ich nie zmienia.
+- Asystent tworzony z panelu nazywa się „HA Panel Assistant” (model `ha-panel-assistant`).
+
 ## 0.3.11
 - **Sekrety:** informacje o dodatkach wysyłane do panelu (`addons/*/info`) nie zawierają już pola `options` (hasła i klucze dodatków zostają w domu).
 - **Panel boczny przez Ingress (`ingress: true`, `panel_admin: true`):** dodano wbudowany, jednoplikowy interfejs WWW do zarządzania poziomami dostępu `access_*` (legenda raz u góry, poziom globalny, tabela funkcji z przyciskami w jednej linii dla dozwolonych poziomów i podglądem poziomu wynikowego, „Zapisz i zrestartuj”, jasny i ciemny motyw, układ mobilny, bez zewnętrznych zasobów).

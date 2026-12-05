@@ -16,8 +16,9 @@ from urllib.parse import urlsplit
 import aiohttp
 
 from .ha_bridge import HABridgeError, HomeAssistantBridge
+from .voice_bridge import VOICE_PORTS
 
-SUBENTRY_NAME = "HA Panel"
+SUBENTRY_NAME = "HA Panel Assistant"
 OLLAMA_PATH = "/ollama"
 _FLOW_TIMEOUT = aiohttp.ClientTimeout(total=60.0)
 _PROGRESS_ATTEMPTS = 30
@@ -261,6 +262,68 @@ class AIModelsManager:
         state.pop("llm", None)
         self._save(state)
         return removed
+
+    def voice_enabled(self, kind: str) -> bool:
+        """True while a Wyoming entry for `kind` exists or is being created by this add-on."""
+        return f"voice_{kind}" in self._load()
+
+    async def voice_status(self, session: aiohttp.ClientSession) -> dict[str, Any]:
+        state = self._load()
+        entries = await self._list_entries(session)
+        result: dict[str, Any] = {}
+        for kind in VOICE_PORTS:
+            record = state.get(f"voice_{kind}") or {}
+            entry = next((e for e in entries if e.get("entry_id") == record.get("entry_id")), None)
+            result[kind] = {
+                "attached": entry is not None,
+                "entry_state": entry.get("state") if entry else None,
+            }
+        # Wyoming entries the add-on did not create (local Piper/Whisper, satellites): reported, never touched.
+        own = {str((state.get(f"voice_{k}") or {}).get("entry_id") or "") for k in VOICE_PORTS}
+        result["other"] = [
+            str(e.get("title") or "Wyoming")
+            for e in entries
+            if e.get("domain") == "wyoming" and str(e.get("entry_id") or "") not in own
+        ]
+        return result
+
+    async def apply_voice(self, session: aiohttp.ClientSession, *, kind: str, host: str) -> dict[str, Any]:
+        """Create the Wyoming entry pointing at this add-on's own port (never at a panel-supplied host)."""
+        async with self._lock:
+            await self._remove_voice(session, kind)
+            # Saved before the flow: HA connects to the port while validating the form.
+            self._save({**self._load(), f"voice_{kind}": {"entry_id": ""}})
+            try:
+                result = await self._run_flow(
+                    session,
+                    "config/config_entries/flow",
+                    {"handler": "wyoming", "show_advanced_options": False},
+                    {"host": host, "port": VOICE_PORTS[kind]},
+                )
+                entry_id = str((result.get("result") or {}).get("entry_id") or "")
+                if not entry_id:
+                    raise HABridgeError("api_error", "Kreator Wyoming nie zwrócił identyfikatora wpisu.")
+            except Exception:
+                await self._remove_voice(session, kind)
+                raise
+            self._save({**self._load(), f"voice_{kind}": {"entry_id": entry_id}})
+        return await self.voice_status(session)
+
+    async def remove_voice(self, session: aiohttp.ClientSession, *, kind: str) -> dict[str, Any]:
+        async with self._lock:
+            await self._remove_voice(session, kind)
+        return await self.voice_status(session)
+
+    async def _remove_voice(self, session: aiohttp.ClientSession, kind: str) -> None:
+        state = self._load()
+        record = state.get(f"voice_{kind}")
+        if record is None:
+            return
+        entry_id = str(record.get("entry_id") or "")
+        if entry_id and await self._find_entry(session, entry_id) is not None:
+            await self._rest(session, "DELETE", f"config/config_entries/entry/{entry_id}")
+        state.pop(f"voice_{kind}")
+        self._save(state)
 
     async def apply_llm(
         self,

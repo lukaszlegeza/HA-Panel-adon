@@ -442,6 +442,13 @@ def validate_apply_params(params: dict[str, Any]) -> tuple[str, str]:
     return model, api_key
 
 
+def validate_voice_params(params: dict[str, Any]) -> str:
+    """Return `kind` from `{kind: "tts"|"stt"}`; host and port are never accepted from the panel."""
+    if not isinstance(params, dict) or set(params) != {"kind"} or params["kind"] not in ("tts", "stt"):
+        raise ValueError("Komenda głosowa przyjmuje wyłącznie 'kind' równe 'tts' lub 'stt'.")
+    return params["kind"]
+
+
 class ReplayProtectionError(Exception):
     """Raised when an incoming WebSocket RPC frame fails HMAC or anti-replay validation."""
 
@@ -1039,6 +1046,21 @@ class LocalPolicyEvaluator:
                     raise LocalPolicyError(str(exc)) from exc
             elif p:
                 raise LocalPolicyError("Komenda 'ai_models_remove' nie przyjmuje parametrów.")
+            return
+
+        if method == "ai_voice_status":
+            self.require_level("ai_models", ACCESS_READ, action_label="odczyt statusu modeli AI")
+            if p:
+                raise LocalPolicyError("Komenda 'ai_voice_status' nie przyjmuje parametrów.")
+            return
+
+        if method in ("ai_voice_apply", "ai_voice_remove"):
+            self.require_level("ai_models", ACCESS_READ_ACTION_EDIT, action_label="zmiana modelu głosu")
+            self.require_panel_action(allowed_actions, "control_entities")
+            try:
+                validate_voice_params(p)
+            except ValueError as exc:
+                raise LocalPolicyError(str(exc)) from exc
             return
 
         if method == "read_custom_sentences":
