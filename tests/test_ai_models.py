@@ -93,4 +93,6 @@ def test_failed_subentry_rolls_back_and_hides_key(tmp_path: Path) -> None:
         _apply(manager)
     assert KEY not in err.value.message
     assert set(bridge.entries) == {"foreign"}
-    assert asyncio.run(manager.status(None)) == {"llm": {"attached": False}}
+    assert asyncio.run(manager.status(None)) == {
+        "llm": {"attached": False, "adopted": False, "manual_candidate": None}
+    }

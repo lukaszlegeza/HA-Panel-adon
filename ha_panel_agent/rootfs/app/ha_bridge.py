@@ -23,6 +23,7 @@ from .crypto import (
     ALLOWED_FETCH_IMAGE_CONTENT_TYPES,
     MAX_HA_IMAGE_BYTES,
     is_valid_image_signature,
+    validate_call_service_target,
     validate_flow_id,
     validate_ha_image_path,
     validate_ha_rest_request,
@@ -309,14 +310,25 @@ class HomeAssistantBridge:
             _LOGGER.warning("Błąd Supervisor API dla '%s': %s", clean, exc)
             return {"data": None, "reason": "unavailable"}
 
+    async def get_self_options(
+        self,
+        session: aiohttp.ClientSession,
+    ) -> dict[str, Any] | None:
+        """Read current add-on options from Supervisor API (`GET /addons/self/info`)."""
+        res = await self.get_supervisor_endpoint(session, "addons/self/info")
+        data = res.get("data")
+        if isinstance(data, dict) and isinstance(data.get("options"), dict):
+            return dict(data["options"])
+        return None
+
     async def update_self_options(
         self,
         session: aiohttp.ClientSession,
         options: dict[str, Any],
     ) -> bool:
-        """Persist migrated add-on options via Supervisor API (`POST /addons/self/options`)."""
+        """Persist add-on options via Supervisor API (`POST /addons/self/options`). Never logs options."""
         if not self._token:
-            _LOGGER.warning("Nie można zapisać zmigrowanej konfiguracji dodatku: brak SUPERVISOR_TOKEN.")
+            _LOGGER.warning("Nie można zapisać konfiguracji dodatku: brak SUPERVISOR_TOKEN.")
             return False
         url = f"{self._supervisor_url}/addons/self/options"
         try:
@@ -328,19 +340,47 @@ class HomeAssistantBridge:
                 allow_redirects=False,
             ) as resp:
                 if resp.status >= 400:
-                    body = await resp.text()
                     _LOGGER.warning(
-                        "Supervisor API POST /addons/self/options zwrócił HTTP %s: %s",
+                        "Supervisor API POST /addons/self/options zwrócił HTTP %s.",
                         resp.status,
-                        body[:300],
                     )
                     return False
                 return True
         except (aiohttp.ClientError, TimeoutError) as exc:
-            _LOGGER.warning("Błąd zapisu opcji dodatku przez Supervisor API: %s", exc)
+            _LOGGER.warning("Błąd zapisu opcji dodatku przez Supervisor API: %s", type(exc).__name__)
             return False
         except Exception as exc:
-            _LOGGER.warning("Nieoczekiwany błąd zapisu opcji dodatku przez Supervisor API: %s", exc)
+            _LOGGER.warning("Nieoczekiwany błąd zapisu opcji dodatku przez Supervisor API: %s", type(exc).__name__)
+            return False
+
+    async def restart_self(
+        self,
+        session: aiohttp.ClientSession,
+    ) -> bool:
+        """Trigger add-on restart via Supervisor API (`POST /addons/self/restart`)."""
+        if not self._token:
+            _LOGGER.warning("Nie można zrestartować dodatku: brak SUPERVISOR_TOKEN.")
+            return False
+        url = f"{self._supervisor_url}/addons/self/restart"
+        try:
+            async with session.post(
+                url,
+                headers=self._headers(),
+                timeout=aiohttp.ClientTimeout(total=15.0),
+                allow_redirects=False,
+            ) as resp:
+                if resp.status >= 400:
+                    _LOGGER.warning(
+                        "Supervisor API POST /addons/self/restart zwrócił HTTP %s.",
+                        resp.status,
+                    )
+                    return False
+                return True
+        except (aiohttp.ClientError, TimeoutError) as exc:
+            _LOGGER.warning("Błąd restartu dodatku przez Supervisor API: %s", type(exc).__name__)
+            return False
+        except Exception as exc:
+            _LOGGER.warning("Nieoczekiwany błąd restartu dodatku przez Supervisor API: %s", type(exc).__name__)
             return False
 
     async def get_registries(
@@ -400,13 +440,18 @@ class HomeAssistantBridge:
         service: str,
         service_data: dict[str, Any] | None = None,
     ) -> list[dict[str, Any]]:
+        try:
+            clean_domain, clean_service = validate_call_service_target(domain, service)
+        except ValueError as exc:
+            raise HABridgeError("api_error", str(exc)) from exc
         payload = service_data or {}
-        if domain == "update" and service == "install":
+        if clean_domain == "update" and clean_service == "install":
             return await self._trigger_update_install(session, payload)
+        self._build_safe_same_origin_url(self._core_api_url, f"/services/{clean_domain}/{clean_service}")
         res = await self._rest_json(
             session,
             "POST",
-            f"/services/{domain}/{service}",
+            f"/services/{clean_domain}/{clean_service}",
             json_body=payload,
         )
         return res if isinstance(res, list) else []
@@ -595,7 +640,11 @@ class HomeAssistantBridge:
         clean = subpath.lstrip("/")
         http_method = method.upper()
         if http_method == "GET":
-            return await self.get_supervisor_endpoint(session, clean)
+            result = await self.get_supervisor_endpoint(session, clean)
+            # Add-on options hold passwords and keys (also our own); they never leave the home.
+            if clean.endswith("/info") and isinstance(result.get("data"), dict):
+                result["data"] = {k: v for k, v in result["data"].items() if k != "options"}
+            return result
         url = f"{self._supervisor_url}/{clean}"
         is_long = clean.endswith("/update") or clean.endswith("/install") or clean.endswith("/uninstall")
         timeout = aiohttp.ClientTimeout(total=600.0 if is_long else 60.0)

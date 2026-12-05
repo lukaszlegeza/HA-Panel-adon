@@ -1,0 +1,581 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>HA Panel Agent — Poziomy dostępu</title>
+  <style>
+    :root {
+      --bg: #f4f6f9;
+      --surface: #ffffff;
+      --surface-alt: #f8fafc;
+      --text: #18202c;
+      --muted: #5a6678;
+      --border: #dce3ec;
+      --accent: #03a9f4;
+      --accent-dark: #0288d1;
+      --accent-soft: #e1f5fe;
+      --accent-text: #01579b;
+      --btn-bg: #eef2f7;
+      --btn-hover: #e2e8f0;
+      --off-bg: #fee2e2;
+      --off-text: #991b1b;
+      --read-bg: #e0f2fe;
+      --read-text: #075985;
+      --action-bg: #fef3c7;
+      --action-text: #92400e;
+      --edit-bg: #dcfce7;
+      --edit-text: #166534;
+      --danger-bg: #fef2f2;
+      --danger-border: #fecaca;
+      --danger-text: #991b1b;
+      --ok-bg: #f0fdf4;
+      --ok-border: #bbf7d0;
+      --ok-text: #166534;
+      --shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #11161f;
+        --surface: #1b2230;
+        --surface-alt: #222b3c;
+        --text: #eef2f7;
+        --muted: #9aa7bd;
+        --border: #2f3b50;
+        --accent: #29b6f6;
+        --accent-dark: #039be5;
+        --accent-soft: #103247;
+        --accent-text: #81d4fa;
+        --btn-bg: #263144;
+        --btn-hover: #324059;
+        --off-bg: #451a1a;
+        --off-text: #fca5a5;
+        --read-bg: #0c3547;
+        --read-text: #7dd3fc;
+        --action-bg: #452f0c;
+        --action-text: #fcd34d;
+        --edit-bg: #123b24;
+        --edit-text: #86efac;
+        --danger-bg: #3b1719;
+        --danger-border: #7f1d1d;
+        --danger-text: #fecaca;
+        --ok-bg: #123522;
+        --ok-border: #166534;
+        --ok-text: #bbf7d0;
+        --shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 16px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Oxygen, Ubuntu, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.45;
+    }
+    .wrap {
+      max-width: 1020px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px;
+      box-shadow: var(--shadow);
+    }
+    .header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    h1 {
+      margin: 0;
+      font-size: 1.25rem;
+      font-weight: 650;
+    }
+    .subtitle {
+      margin: 2px 0 0;
+      color: var(--muted);
+      font-size: 0.88rem;
+    }
+    .ver {
+      font-size: 0.78rem;
+      font-weight: 600;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: var(--accent-soft);
+      color: var(--accent-text);
+      white-space: nowrap;
+    }
+    .legend-title, .section-title {
+      margin: 0 0 10px;
+      font-size: 0.95rem;
+      font-weight: 650;
+    }
+    .legend-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(185px, 1fr));
+      gap: 8px;
+    }
+    .legend-item {
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 10px;
+      font-size: 0.84rem;
+    }
+    .legend-item strong {
+      display: inline-block;
+      margin-bottom: 2px;
+    }
+    .legend-item p {
+      margin: 2px 0 0;
+      color: var(--muted);
+      font-size: 0.8rem;
+    }
+    .global-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .global-info p {
+      margin: 2px 0 0;
+      color: var(--muted);
+      font-size: 0.84rem;
+    }
+    .btn-group {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      align-items: center;
+    }
+    .lvl-btn {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: var(--btn-bg);
+      color: var(--text);
+      border-radius: 8px;
+      padding: 7px 11px;
+      min-height: 36px;
+      font-size: 0.82rem;
+      font-weight: 500;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background 0.12s ease, border-color 0.12s ease;
+    }
+    .lvl-btn:hover {
+      background: var(--btn-hover);
+    }
+    .lvl-btn[aria-pressed="true"] {
+      background: var(--accent);
+      border-color: var(--accent-dark);
+      color: #ffffff;
+      font-weight: 650;
+    }
+    .lvl-btn:focus-visible, .save-btn:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+    }
+    th {
+      text-align: left;
+      font-size: 0.78rem;
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+      color: var(--muted);
+      padding: 0 10px 10px;
+      border-bottom: 1px solid var(--border);
+    }
+    td {
+      padding: 12px 10px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: middle;
+    }
+    tr:last-child td {
+      border-bottom: none;
+    }
+    .feat-name {
+      font-weight: 600;
+      font-size: 0.92rem;
+    }
+    .feat-desc {
+      color: var(--muted);
+      font-size: 0.8rem;
+      margin-top: 2px;
+    }
+    .eff-badge {
+      display: inline-block;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 0.78rem;
+      font-weight: 650;
+      white-space: nowrap;
+    }
+    .eff-off { background: var(--off-bg); color: var(--off-text); }
+    .eff-read { background: var(--read-bg); color: var(--read-text); }
+    .eff-read_action { background: var(--action-bg); color: var(--action-text); }
+    .eff-read_action_edit { background: var(--edit-bg); color: var(--edit-text); }
+    .actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .note {
+      color: var(--muted);
+      font-size: 0.82rem;
+      max-width: 640px;
+    }
+    .save-btn {
+      appearance: none;
+      border: none;
+      border-radius: 9px;
+      background: var(--accent);
+      color: #ffffff;
+      font-size: 0.92rem;
+      font-weight: 650;
+      padding: 10px 20px;
+      min-height: 42px;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .save-btn:hover:not(:disabled) {
+      background: var(--accent-dark);
+    }
+    .save-btn:disabled {
+      opacity: 0.6;
+      cursor: not-allowed;
+    }
+    .banner {
+      display: none;
+      padding: 10px 14px;
+      border-radius: 9px;
+      font-size: 0.88rem;
+      font-weight: 500;
+      border: 1px solid transparent;
+    }
+    .banner.show { display: block; }
+    .banner.ok {
+      background: var(--ok-bg);
+      border-color: var(--ok-border);
+      color: var(--ok-text);
+    }
+    .banner.err {
+      background: var(--danger-bg);
+      border-color: var(--danger-border);
+      color: var(--danger-text);
+    }
+    @media (min-width: 861px) {
+      .btn-group { flex-wrap: nowrap; }
+      .btn-group button { white-space: nowrap; padding-left: 8px; padding-right: 8px; }
+    }
+
+    @media (max-width: 760px) {
+      body { padding: 10px; }
+      .card { padding: 12px; }
+      thead { display: none; }
+      table, tbody, tr, td { display: block; width: 100%; }
+      tr {
+        padding: 12px 0;
+        border-bottom: 1px solid var(--border);
+      }
+      tr:last-child { border-bottom: none; }
+      td {
+        padding: 4px 0;
+        border: none;
+      }
+      .eff-cell {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin-top: 4px;
+      }
+      .eff-cell::before {
+        content: "Wynikowy poziom:";
+        font-size: 0.78rem;
+        color: var(--muted);
+      }
+      .save-btn { width: 100%; }
+    }
+  </style>
+</head>
+<body>
+  <main class="wrap">
+    <section class="card header">
+      <div>
+        <h1><img alt="" width="32" height="32" style="vertical-align:middle;border-radius:6px;margin-right:10px" src="data:image/png;base64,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">HA Panel Agent — Poziomy dostępu</h1>
+        <p class="subtitle">Lokalna polityka uprawnień dodatku. Zmiany obowiązują natychmiast po restarcie.</p>
+      </div>
+      <span class="ver" id="addonVersion">v0.3.11</span>
+    </section>
+
+    <div id="statusBanner" class="banner" role="status" aria-live="polite"></div>
+
+    <section class="card">
+      <h2 class="legend-title">Legenda poziomów</h2>
+      <div class="legend-grid">
+        <div class="legend-item">
+          <span class="eff-badge eff-off">Wyłączone</span>
+          <p>Blokuje również odczyt danej funkcji.</p>
+        </div>
+        <div class="legend-item">
+          <span class="eff-badge eff-read">Tylko odczyt</span>
+          <p>Panel widzi dane, ale nie wprowadza zmian.</p>
+        </div>
+        <div class="legend-item">
+          <span class="eff-badge eff-read_action">Odczyt i akcja</span>
+          <p>Usługi, aktualizacje i kopie zapasowe .enc.</p>
+        </div>
+        <div class="legend-item">
+          <span class="eff-badge eff-read_action_edit">Odczyt, akcja i edycja</span>
+          <p>Zapis konfiguracji, plików i zasobów HA.</p>
+        </div>
+        <div class="legend-item">
+          <strong>Globalny</strong>
+          <p>Dziedziczy poziom globalny (przycięty w dół do maksimum funkcji).</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="card global-row">
+      <div class="global-info">
+        <h2 class="section-title" style="margin-bottom:2px;">Poziom globalny</h2>
+        <p>Domyślny poziom dla funkcji z wybraną opcją „Globalny”. Jawny wybór przy funkcji zawsze wygrywa.</p>
+      </div>
+      <div class="btn-group" id="globalButtons" role="group" aria-label="Poziom globalny"></div>
+    </section>
+
+    <section class="card">
+      <h2 class="section-title">Uprawnienia funkcji</h2>
+      <table>
+        <thead>
+          <tr>
+            <th>Funkcja</th>
+            <th>Poziom dostępu</th>
+            <th>Wynikowy</th>
+          </tr>
+        </thead>
+        <tbody id="featuresBody">
+          <tr><td colspan="3" style="color:var(--muted);">Wczytywanie konfiguracji…</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section class="card actions">
+      <div class="note">
+        Panel zmienia wyłącznie poziomy <code>access_*</code>. Pozostałe ustawienia (adres serwera, kod parowania, klucz backupów, SSL) są zachowywane bez zmian i pozostają ukryte.
+      </div>
+      <button type="button" class="save-btn" id="saveBtn" disabled>Zapisz i zrestartuj</button>
+    </section>
+  </main>
+
+  <script>
+    (function () {
+      "use strict";
+
+      const ORDER = { off: 0, read: 1, read_action: 2, read_action_edit: 3 };
+      const LABELS = {
+        global: "Globalny",
+        off: "Wyłączone",
+        read: "Tylko odczyt",
+        read_action: "Odczyt i akcja",
+        read_action_edit: "Odczyt, akcja i edycja"
+      };
+
+      let state = null;
+      let saving = false;
+
+      const versionEl = document.getElementById("addonVersion");
+      const bannerEl = document.getElementById("statusBanner");
+      const globalEl = document.getElementById("globalButtons");
+      const bodyEl = document.getElementById("featuresBody");
+      const saveBtn = document.getElementById("saveBtn");
+
+      function apiUrl(relPath) {
+        const base = window.location.href.split("?")[0].split("#")[0];
+        const normalized = base.endsWith("/") ? base : base + "/";
+        return new URL(relPath, normalized).toString();
+      }
+
+      function showBanner(type, text) {
+        bannerEl.className = "banner show " + type;
+        bannerEl.textContent = text;
+      }
+
+      function clearBanner() {
+        bannerEl.className = "banner";
+        bannerEl.textContent = "";
+      }
+
+      function clampLevel(target, allowed) {
+        if (allowed.indexOf(target) !== -1) return target;
+        const targetRank = ORDER[target];
+        let best = allowed[0];
+        let bestRank = -1;
+        for (const lvl of allowed) {
+          const r = ORDER[lvl];
+          if (r <= targetRank && r > bestRank) {
+            best = lvl;
+            bestRank = r;
+          }
+        }
+        return best;
+      }
+
+      function computeEffective(feat) {
+        const src = feat.configured === "global" ? state.global : feat.configured;
+        return clampLevel(src, feat.allowed_levels);
+      }
+
+      function renderGlobal() {
+        globalEl.textContent = "";
+        for (const lvl of state.global_allowed_levels) {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "lvl-btn";
+          btn.textContent = LABELS[lvl] || lvl;
+          btn.setAttribute("aria-pressed", String(state.global === lvl));
+          btn.addEventListener("click", function () {
+            state.global = lvl;
+            clearBanner();
+            renderAll();
+          });
+          globalEl.appendChild(btn);
+        }
+      }
+
+      function renderFeatures() {
+        bodyEl.textContent = "";
+        for (const feat of state.features) {
+          const tr = document.createElement("tr");
+
+          const tdInfo = document.createElement("td");
+          const nameDiv = document.createElement("div");
+          nameDiv.className = "feat-name";
+          nameDiv.textContent = feat.label;
+          const descDiv = document.createElement("div");
+          descDiv.className = "feat-desc";
+          descDiv.textContent = feat.description;
+          tdInfo.appendChild(nameDiv);
+          tdInfo.appendChild(descDiv);
+
+          const tdBtns = document.createElement("td");
+          const group = document.createElement("div");
+          group.className = "btn-group";
+          group.setAttribute("role", "group");
+          group.setAttribute("aria-label", feat.label);
+
+          const choices = ["global"].concat(feat.allowed_levels);
+          for (const choice of choices) {
+            const btn = document.createElement("button");
+            btn.type = "button";
+            btn.className = "lvl-btn";
+            btn.textContent = LABELS[choice] || choice;
+            btn.setAttribute("aria-pressed", String(feat.configured === choice));
+            btn.addEventListener("click", function () {
+              feat.configured = choice;
+              clearBanner();
+              renderAll();
+            });
+            group.appendChild(btn);
+          }
+          tdBtns.appendChild(group);
+
+          const eff = computeEffective(feat);
+          const tdEff = document.createElement("td");
+          tdEff.className = "eff-cell";
+          const badge = document.createElement("span");
+          badge.className = "eff-badge eff-" + eff;
+          badge.textContent = LABELS[eff] || eff;
+          tdEff.appendChild(badge);
+
+          tr.appendChild(tdInfo);
+          tr.appendChild(tdBtns);
+          tr.appendChild(tdEff);
+          bodyEl.appendChild(tr);
+        }
+      }
+
+      function renderAll() {
+        if (!state) return;
+        versionEl.textContent = "v" + state.addon_version;
+        renderGlobal();
+        renderFeatures();
+        saveBtn.disabled = saving;
+      }
+
+      async function loadState() {
+        try {
+          const resp = await fetch(apiUrl("api/options"), {
+            method: "GET",
+            cache: "no-store",
+            headers: { "Accept": "application/json" }
+          });
+          if (!resp.ok) {
+            throw new Error("HTTP " + resp.status);
+          }
+          state = await resp.json();
+          renderAll();
+          saveBtn.disabled = false;
+        } catch (err) {
+          showBanner("err", "Nie udało się wczytać konfiguracji dodatku (" + err.message + ").");
+        }
+      }
+
+      async function saveState() {
+        if (!state || saving) return;
+        saving = true;
+        saveBtn.disabled = true;
+        clearBanner();
+
+        const payload = { access_level_global: state.global };
+        for (const feat of state.features) {
+          payload[feat.option] = feat.configured;
+        }
+
+        try {
+          const resp = await fetch(apiUrl("api/options"), {
+            method: "POST",
+            cache: "no-store",
+            headers: {
+              "Content-Type": "application/json",
+              "Accept": "application/json",
+              "X-HA-Panel-Ingress": "1"
+            },
+            body: JSON.stringify(payload)
+          });
+          const data = await resp.json().catch(function () { return {}; });
+          if (!resp.ok || !data.ok) {
+            throw new Error(data.message || data.error || ("HTTP " + resp.status));
+          }
+          showBanner(
+            "ok",
+            "Zapisano poziomy dostępu. Dodatek uruchamia się ponownie — odśwież stronę za kilka sekund."
+          );
+        } catch (err) {
+          showBanner("err", "Błąd zapisu: " + err.message);
+          saving = false;
+          saveBtn.disabled = false;
+        }
+      }
+
+      saveBtn.addEventListener("click", saveState);
+      loadState();
+    })();
+  </script>
+</body>
+</html>

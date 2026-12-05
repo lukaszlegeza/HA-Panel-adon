@@ -10,31 +10,31 @@ configuration:
     description: "Keep enabled for production HTTPS servers. Disable only for local testing with self-signed certificates."
   access_level_global:
     name: "Global Access Level (default: Read-only)"
-    description: "Default access level inherited by any feature set to 'global' (clamped to each feature's maximum). Values: read = Read-only, read_action = Read & Action, read_action_edit = Read, Action & Edit. An explicit per-feature level always overrides the global level."
+    description: "Default level for features set to 'global' (clamped down to each feature's maximum). Legend: off = Disabled, read = Read-only, read_action = Read & Action, read_action_edit = Read, Action & Edit, global = inherit global level. An explicit per-feature level always overrides global."
   access_entities:
     name: "Access: Entities, Services & Automations"
-    description: "Controls reading and modifying entities, services, registries, areas, automations, and add-ons. Values: global = inherit global level, read = Read-only (states, registries, diagnostics), read_action = Read & Action (call_service, scenes, scripts, start/stop/restart add-ons, Repairs), read_action_edit = Read, Action & Edit (areas, entities, expose_entity, automation YAML, dashboards, integration config, add-on uninstall)."
+    description: "Entities, services, registries, areas, automations, dashboards, integrations, and add-on control."
   access_custom_sentences:
     name: "Access: Assistant Custom Sentences"
-    description: "Controls reading custom_sentences/pl/**/*.yaml files and writing the single fixed file custom_sentences/pl/ha_panel.yaml. Values: global = inherit global level, off = Disabled (blocks reading too), read = Read-only (list_custom_sentences and read_custom_sentences), read_action_edit = Read, Action & Edit (write ha_panel.yaml with validation, .bak backup, and conversation.reload)."
+    description: "Read custom_sentences/pl/**/*.yaml and write the fixed file custom_sentences/pl/ha_panel.yaml."
   access_updates:
     name: "Access: Updates & Supervisor Add-ons"
-    description: "Controls viewing and installing Home Assistant / add-on updates. Values: global = inherit global level, read = Read-only (updates and store info), read_action = Read & Action (install and update components and add-ons)."
+    description: "View and install Home Assistant Core, OS, and Supervisor add-on updates."
   access_backups:
     name: "Access: Backups"
-    description: "Controls viewing backup configuration and creating encrypted .enc cloud backups. Values: global = inherit global level, read = Read-only (backup config and agents info), read_action = Read & Action (create and upload encrypted .enc backups; requires an encryption key of at least 8 chars)."
+    description: "View backup settings and create/upload encrypted .enc backups."
   access_ai_models:
     name: "Access: AI Models"
-    description: "Controls viewing and attaching the HA Panel language model (Ollama integration). Values: global = inherit global level, read = Read-only (status only), read_action_edit = Read, Action & Edit (attach and remove AI model)."
+    description: "Status, adoption, and attach/detach of the HA Panel language model (Ollama)."
   access_logs:
     name: "Access: System Logs"
-    description: "Controls remote reading of the Home Assistant error log tail. Values: global = inherit global level (max Read-only), off = Disabled, read = Read-only."
+    description: "View the tail of the Home Assistant error log (home-assistant.log)."
   access_metrics:
     name: "Access: Host Metrics (CPU, Temperature, Network)"
-    description: "Controls read-only host metrics collection from /sys and /proc without escalating container privileges. Values: global = inherit global level (max Read-only), off = Disabled, read = Read-only."
+    description: "Read host hardware metrics (CPU, temperature, network) from /sys and /proc."
   access_ha_users:
     name: "Access: Home Assistant Users"
-    description: "Controls viewing and managing Home Assistant users, persons, and profile images. Values: global = inherit global level, read = Read-only (list users, persons, avatars), read_action_edit = Read, Action & Edit (create, update, change password, delete, upload avatar)."
+    description: "View and manage Home Assistant users, persons, and profile images."
   backup_encryption_key:
     name: "Local Backup Encryption Key (.enc)"
     description: "Passphrase (min. 8 chars) used for client-side AES-256-GCM encryption. Never leaves your Home Assistant."

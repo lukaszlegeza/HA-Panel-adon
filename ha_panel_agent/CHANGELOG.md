@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.11
+- **Sekrety:** informacje o dodatkach wysyłane do panelu (`addons/*/info`) nie zawierają już pola `options` (hasła i klucze dodatków zostają w domu).
+- **Panel boczny przez Ingress (`ingress: true`, `panel_admin: true`):** dodano wbudowany, jednoplikowy interfejs WWW do zarządzania poziomami dostępu `access_*` (legenda raz u góry, poziom globalny, tabela funkcji z przyciskami w jednej linii dla dozwolonych poziomów i podglądem poziomu wynikowego, „Zapisz i zrestartuj”, jasny i ciemny motyw, układ mobilny, bez zewnętrznych zasobów).
+- **Bezpieczeństwo panelu bocznego:** serwer przyjmuje połączenia wyłącznie od proxy Ingress (`172.30.32.2`), zapis wymaga nagłówka anty-CSRF (`X-HA-Panel-Ingress: 1`), modyfikuje wyłącznie zwalidowane klucze `access_*` (zachowując pozostałe opcje bez zmian, nigdy nie zwracając ani nie logując sekretów/opcji), po zapisie przez `POST /addons/self/options` restartuje dodatek, a ewentualna awaria serwera WWW nie zatrzymuje tunelu WSS.
+- **Krótkie opisy konfiguracji (`translations/pl.yaml`, `en.yaml`):** pełna legenda poziomów pozostaje wyłącznie przy `access_level_global`, a pozostałe opcje `access_*` mają po jednej zwięzłej linii opisu.
+- **Przejęcie ręcznej integracji Ollama:** rozszerzono `ai_models_status` o pola `adopted` i `manual_candidate`, dodano RPC `ai_models_adopt` (`{entry_id}`, funkcja `ai_models`, poziom `read_action_edit`, bez żadnego zapisu w HA, z błędami `not_found`, `url_mismatch`, `already_managed` i porównywaniem znormalizowanych URL) oraz zabezpieczono `ai_models_apply` błędem `manual_integration_exists` przy istniejącym ręcznym wpisie o tym samym adresie.
+- **Wzmocnienie `LocalPolicyEvaluator`:** zablokowano domeny `hassio` i `supervisor` oraz nieprawidłowe nazwy `domain`/`service` w `call_service`, aby zdalny panel nie mógł modyfikować opcji dodatku żadnym kanałem (`call_service`, `ha_rest`, `ws_command`, `supervisor_action`).
+
 ## 0.3.10
 - **Poziomy dostępu zamiast przełączników binarnych:** zastąpiono `read_only_mode`, `allow_*` oraz `collect_host_metrics` czytelną konfiguracją poziomów dostępu: globalnym `access_level_global` (domyślnie `read`) oraz opcjami per funkcja (`access_entities`, `access_custom_sentences`, `access_updates`, `access_backups`, `access_ai_models`, `access_logs`, `access_metrics`, `access_ha_users`, domyślnie `global`). Jawna wartość przy funkcji zawsze wygrywa z poziomem globalnym, bez po cichu unieważnianych suwaków.
 - **Automatyczna migracja opcji z wersji <= 0.3.9:** przy pierwszym starcie 0.3.10 dodatek mapuje stare przełączniki na nowe poziomy bez podnoszenia uprawnień ponad dawny skutek i zapisuje wynik przez Supervisor API (`/addons/self/options`); jeśli zapis nie jest możliwy, stosuje bezpieczne mapowanie w pamięci i loguje ostrzeżenie.
@@ -66,3 +74,4 @@
 - Jednorazowe parowanie kodem z trwałym zapisem sekretu w `/data/credentials.json` (`0600`).
 - Pełna architektura **Defense in Depth**: podpisy HMAC-SHA256, Anti-Replay (`±30s` / `60s` TTL), lokalne przełączniki polityki (`read_only_mode: true` domyślnie), wpisy do HA Logbook oraz szyfrowanie kopii zapasowych AES-256-GCM po stronie klienta.
 - Integracja z Home Assistant Core REST/WebSocket API oraz Supervisor API przez `SUPERVISOR_TOKEN`.
+

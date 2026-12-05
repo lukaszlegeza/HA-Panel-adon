@@ -1,5 +1,5 @@
 name: "HA Panel Agent"
-version: "0.3.10"
+version: "0.3.11"
 slug: "ha_panel_agent"
 description: "Bezpieczny agent tunelu WSS (Defense in Depth) łączący Home Assistant z platformą HA Panel bez otwierania portów."
 url: "https://github.com/lukaszlegeza/HA-Panel-adon/tree/main/ha_panel_agent"
@@ -9,6 +9,11 @@ arch:
 startup: services
 boot: auto
 init: false
+ingress: true
+ingress_port: 8099
+panel_title: "HA Panel Agent"
+panel_icon: "mdi:shield-lock"
+panel_admin: true
 homeassistant_api: true
 hassio_api: true
 hassio_role: manager

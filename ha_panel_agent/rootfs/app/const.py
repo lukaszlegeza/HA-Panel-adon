@@ -1,7 +1,7 @@
 """Constants for the HA Panel Agent Home Assistant Add-on."""
 
 ADDON_NAME = "ha_panel_agent"
-ADDON_VERSION = "0.3.10"
+ADDON_VERSION = "0.3.11"
 AGENT_VERSION_HEADER = f"addon-{ADDON_VERSION}"
 
 DEFAULT_OPTIONS_PATH = "/data/options.json"
@@ -15,6 +15,11 @@ DEFAULT_HA_CORE_WS_URL = "ws://supervisor/core/websocket"
 DEFAULT_SUPERVISOR_URL = "http://supervisor"
 
 DEFAULT_WS_PATH = "/ws/agent"
+DEFAULT_INGRESS_HOST = "0.0.0.0"
+DEFAULT_INGRESS_PORT = 8099
+INGRESS_PROXY_IP = "172.30.32.2"
+INGRESS_CSRF_HEADER = "X-HA-Panel-Ingress"
+INGRESS_CSRF_VALUE = "1"
 HEARTBEAT_INTERVAL_SECONDS = 30
 INITIAL_BACKOFF_SECONDS = 2
 MAX_BACKOFF_SECONDS = 60
@@ -36,6 +41,20 @@ OPT_ACCESS_AI_MODELS = "access_ai_models"
 OPT_ACCESS_LOGS = "access_logs"
 OPT_ACCESS_METRICS = "access_metrics"
 OPT_ACCESS_HA_USERS = "access_ha_users"
+
+ACCESS_OPTION_KEYS = frozenset(
+    {
+        OPT_ACCESS_LEVEL_GLOBAL,
+        OPT_ACCESS_ENTITIES,
+        OPT_ACCESS_CUSTOM_SENTENCES,
+        OPT_ACCESS_UPDATES,
+        OPT_ACCESS_BACKUPS,
+        OPT_ACCESS_AI_MODELS,
+        OPT_ACCESS_LOGS,
+        OPT_ACCESS_METRICS,
+        OPT_ACCESS_HA_USERS,
+    }
+)
 
 ACCESS_OFF = "off"
 ACCESS_READ = "read"

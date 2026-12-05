@@ -10,31 +10,31 @@ configuration:
     description: "Zalecane włączenie dla serwerów produkcyjnych HTTPS. Wyłącz wyłącznie w środowiskach testowych z certyfikatem self-signed."
   access_level_global:
     name: "Globalny poziom dostępu (domyślnie: Tylko odczyt)"
-    description: "Domyślny poziom uprawnień dziedziczony przez funkcje ustawione na 'global' (przycinany do maksimum każdej funkcji). Wartości: read = Tylko odczyt, read_action = Odczyt i akcja, read_action_edit = Odczyt, akcja i edycja. Jawna wartość ustawiona przy pojedynczej funkcji zawsze wygrywa z poziomem globalnym."
+    description: "Domyślny poziom dla funkcji ustawionych na 'global' (przycinany w dół do maksimum funkcji). Legenda: off = Wyłączone, read = Tylko odczyt, read_action = Odczyt i akcja, read_action_edit = Odczyt, akcja i edycja, global = wg poziomu globalnego. Jawny poziom przy funkcji zawsze wygrywa z globalnym."
   access_entities:
     name: "Dostęp: Encje, usługi i automatyzacje"
-    description: "Steruje odczytem i zmianami encji, usług, rejestrów, obszarów, automatyzacji i dodatków. Wartości: global = wg poziomu globalnego, read = Tylko odczyt (stany, rejestry, diagnostyka), read_action = Odczyt i akcja (call_service, sceny, skrypty, start/stop/restart dodatków, Repairs), read_action_edit = Odczyt, akcja i edycja (obszary, encje, expose_entity, YAML automatyzacji, pulpity, konfiguracja integracji, usuwanie dodatków)."
+    description: "Encje, usługi, rejestry, obszary, automatyzacje, pulpity, integracje i sterowanie dodatkami."
   access_custom_sentences:
     name: "Dostęp: Własne zdania Asystenta (custom_sentences)"
-    description: "Steruje odczytem plików custom_sentences/pl/**/*.yaml i zapisem stałego pliku custom_sentences/pl/ha_panel.yaml. Wartości: global = wg poziomu globalnego, off = Wyłączone (blokuje nawet odczyt), read = Tylko odczyt (list_custom_sentences i read_custom_sentences bez zapisu), read_action_edit = Odczyt, akcja i edycja (zapis ha_panel.yaml z walidacją, kopią .bak i conversation.reload)."
+    description: "Odczyt custom_sentences/pl/**/*.yaml oraz zapis stałego pliku custom_sentences/pl/ha_panel.yaml."
   access_updates:
     name: "Dostęp: Aktualizacje i dodatki Supervisor"
-    description: "Steruje podglądem i instalacją aktualizacji HA Core/OS/dodatków. Wartości: global = wg poziomu globalnego, read = Tylko odczyt (lista aktualizacji i sklepu), read_action = Odczyt i akcja (instalacja i aktualizacja komponentów oraz dodatków)."
+    description: "Podgląd i instalacja aktualizacji Home Assistant Core, OS oraz dodatków Supervisor."
   access_backups:
     name: "Dostęp: Kopie zapasowe"
-    description: "Steruje podglądem konfiguracji backupów i tworzeniem zaszyfrowanych kopii .enc. Wartości: global = wg poziomu globalnego, read = Tylko odczyt (informacje o kopii i agentach), read_action = Odczyt i akcja (tworzenie i wysyłka zaszyfrowanych kopii .enc — wymaga klucza szyfrowania min. 8 znaków)."
+    description: "Podgląd konfiguracji backupów oraz tworzenie i wysyłka zaszyfrowanych kopii .enc."
   access_ai_models:
     name: "Dostęp: Modele AI"
-    description: "Steruje podglądem i podpinaniem modelu językowego HA Panel (integracja Ollama). Wartości: global = wg poziomu globalnego, read = Tylko odczyt (status podpięcia), read_action_edit = Odczyt, akcja i edycja (podpinanie i odpinanie modelu AI)."
+    description: "Status, przejęcie oraz podpinanie i odpinanie modelu językowego HA Panel (Ollama)."
   access_logs:
     name: "Dostęp: Logi systemowe"
-    description: "Steruje podglądem końcówki dziennika błędów Home Assistant (home-assistant.log). Wartości: global = wg poziomu globalnego (maks. Tylko odczyt), off = Wyłączone, read = Tylko odczyt."
+    description: "Podgląd końcówki dziennika błędów Home Assistant (home-assistant.log)."
   access_metrics:
     name: "Dostęp: Metryki hosta (CPU, temperatura, sieć)"
-    description: "Steruje odczytem metryk sprzętowych z /sys i /proc bez rozszerzania uprawnień kontenera. Wartości: global = wg poziomu globalnego (maks. Tylko odczyt), off = Wyłączone, read = Tylko odczyt."
+    description: "Odczyt metryk sprzętowych hosta (CPU, temperatura, sieć) z /sys i /proc."
   access_ha_users:
     name: "Dostęp: Użytkownicy Home Assistant"
-    description: "Steruje podglądem i zarządzaniem kontami użytkowników, osób oraz ich zdjęć profilowych w HA. Wartości: global = wg poziomu globalnego, read = Tylko odczyt (lista użytkowników, osób i avatary), read_action_edit = Odczyt, akcja i edycja (tworzenie, edycja, zmiana haseł, usuwanie, wysyłanie zdjęć)."
+    description: "Podgląd i zarządzanie użytkownikami, osobami oraz zdjęciami profilowymi HA."
   backup_encryption_key:
     name: "Lokalny klucz szyfrowania backupów (.enc)"
     description: "Hasło (min. 8 znaków) używane do szyfrowania AES-256-GCM przed wysłaniem kopii zapasowej. Nigdy nie opuszcza HA."

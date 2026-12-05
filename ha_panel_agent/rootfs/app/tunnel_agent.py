@@ -29,6 +29,7 @@ from .const import (
     OPT_VERIFY_SSL,
 )
 from .crypto import (
+    validate_adopt_params,
     validate_apply_params,
     AntiReplayValidator,
     BackupCryptoError,
@@ -110,6 +111,12 @@ class HAPanelAddonAgent:
     @property
     def verify_ssl(self) -> bool:
         return bool(self.options.get(OPT_VERIFY_SSL, True))
+
+    def _effective_server_url(self) -> str:
+        creds = self.store.load()
+        if creds is not None and creds.server_url:
+            return creds.server_url
+        return str(self.options.get(OPT_SERVER_URL) or "").strip().rstrip("/")
 
     async def pair_with_server(
         self,
@@ -317,7 +324,18 @@ class HAPanelAddonAgent:
                 content_type=params.get("content_type"),
             )
         if method == "ai_models_status":
-            data = await self.ai_models.status(ha_session)
+            data = await self.ai_models.status(ha_session, server_url=self._effective_server_url() or None)
+            data["access_level"] = policy.effective_level("ai_models")
+            data["writable"] = policy.has_level("ai_models", ACCESS_READ_ACTION_EDIT)
+            return data
+        if method == "ai_models_adopt":
+            entry_id = validate_adopt_params(params)
+            server_url = self._effective_server_url()
+            if not server_url:
+                raise HABridgeError("api_error", "Dodatek nie jest sparowany.")
+            data = await self.ai_models.adopt_llm(
+                ha_session, entry_id=entry_id, server_url=server_url
+            )
             data["access_level"] = policy.effective_level("ai_models")
             data["writable"] = policy.has_level("ai_models", ACCESS_READ_ACTION_EDIT)
             return data

@@ -13,6 +13,11 @@ Dodatek **HA Panel Agent** łączy Twoją instancję Home Assistant OS / Supervi
 
 ## Bezpieczeństwo (Defense in Depth)
 
+- **Panel boczny w Home Assistant (Ingress, od 0.3.11):**
+  - Dodatek udostępnia panel boczny **HA Panel Agent** wyłącznie dla administratorów HA (`panel_admin: true`) przez mechanizm Home Assistant Ingress (bez otwierania portów).
+  - Panel pozwala w jednym widoku ustawić poziom globalny i poziomy poszczególnych funkcji `access_*` (z podglądem poziomu wynikowego), zapisać konfigurację przez Supervisor API (`POST /addons/self/options`) i zrestartować dodatek.
+  - Serwer przyjmuje połączenia wyłącznie od proxy Ingress (`172.30.32.2`), wymaga nagłówka anty-CSRF (`X-HA-Panel-Ingress: 1`), zmienia wyłącznie klucze `access_*` i nigdy nie wyświetla ani nie loguje kodu parowania, klucza szyfrowania kopii ani innych sekretów. Ewentualna awaria serwera WWW nie zatrzymuje tunelu WSS.
+  - Zdalny panel HA Panel nie może zmieniać opcji dodatku żadną komendą przez tunel (`call_service` blokuje domeny `hassio`/`supervisor`, a `ha_rest`, `ws_command` i `supervisor_action` nie zezwalają na dostęp do opcji dodatku ani Ingress).
 - **Poziomy dostępu (od 0.3.10):** zamiast suwaków binarnych dodatek używa jawnych poziomów dostępu dla każdej funkcji:
   - `off` (**Wyłączone**) — blokuje nawet odczyt (dostępne dla `access_custom_sentences`, `access_logs`, `access_metrics`).
   - `read` (**Tylko odczyt**) — panel widzi dane, ale nic nie zmienia (domyślny poziom globalny po instalacji).
@@ -25,7 +30,7 @@ Dodatek **HA Panel Agent** łączy Twoją instancję Home Assistant OS / Supervi
   - `access_custom_sentences` (`off` / `read` / `read_action_edit`) — odczyt plików `custom_sentences/pl/**/*.yaml` (`list_custom_sentences`, `read_custom_sentences`) oraz zapis stałego pliku `custom_sentences/pl/ha_panel.yaml` (`write_custom_sentences` + `conversation.reload`).
   - `access_updates` (`read` / `read_action`) — podgląd i instalacja aktualizacji HA oraz dodatków Supervisor.
   - `access_backups` (`read` / `read_action`) — podgląd konfiguracji kopii oraz tworzenie i wysyłka zaszyfrowanych kopii `.enc`.
-  - `access_ai_models` (`read` / `read_action_edit`) — status oraz podpinanie/odpinanie modelu językowego HA Panel (integracja Ollama, adres `<server_url>/ollama`, usuwanie tylko wpisów utworzonych przez dodatek; HA musi osiągać `server_url` i ufać jego certyfikatowi).
+  - `access_ai_models` (`read` / `read_action_edit`) — status (`ai_models_status` z polami `adopted` i `manual_candidate`), przejęcie ręcznej integracji Ollama (`ai_models_adopt` bez zmian w HA, wyłącznie gdy znormalizowany adres wpisu odpowiada `<server_url>/ollama`) oraz podpinanie/odpinanie modelu językowego HA Panel (ochrona błędem `manual_integration_exists`, usuwanie tylko wpisów utworzonych lub przejętych przez dodatek; HA musi osiągać `server_url` i ufać jego certyfikatowi).
   - `access_logs` (`off` / `read`) — podgląd końcówki dziennika błędów HA (`home-assistant.log`).
   - `access_metrics` (`off` / `read`) — odczyt metryk sprzętowych hosta z `/sys` i `/proc` bez podnoszenia uprawnień kontenera.
   - `access_ha_users` (`read` / `read_action_edit`) — lista użytkowników, osób i zdjęć profilowych oraz ich edycja/tworzenie/usuwanie.

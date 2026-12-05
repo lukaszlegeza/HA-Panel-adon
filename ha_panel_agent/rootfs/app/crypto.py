@@ -68,7 +68,9 @@ ALLOWED_UPLOAD_IMAGE_CONTENT_TYPES = frozenset({"image/png", "image/jpeg", "imag
 ALLOWED_CONFIG_FLOW_DOMAINS = frozenset({"systemmonitor"})
 ALLOWED_EXPOSE_ASSISTANTS = frozenset({"conversation", "cloud.alexa", "cloud.google_assistant"})
 MAX_EXPOSE_ENTITY_IDS = 100
+FORBIDDEN_SERVICE_DOMAINS = frozenset({"hassio", "supervisor"})
 
+_HA_SERVICE_SLUG_RE = re.compile(r"^[a-z0-9_]{1,64}$")
 _HA_ENTITY_ID_RE = re.compile(r"^[a-z0-9_]{1,64}\.[a-z0-9_]{1,128}$")
 _PIPELINE_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
 _PIPELINE_RUN_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
@@ -390,6 +392,39 @@ def validate_ha_rest_request(
 
 _MODEL_RE = re.compile(r"[A-Za-z0-9._:/\-]{1,128}")
 _API_KEY_RE = re.compile(r"hpo_[A-Za-z0-9]{4,32}\.[A-Za-z0-9_\-]{16,200}")
+_CONFIG_ENTRY_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+
+
+def validate_call_service_target(domain: Any, service: Any) -> tuple[str, str]:
+    """Strictly validate HA service domain & name and block hassio/supervisor domains."""
+    if (
+        not isinstance(domain, str)
+        or not isinstance(service, str)
+        or _has_control_chars(domain)
+        or _has_control_chars(service)
+        or not _HA_SERVICE_SLUG_RE.fullmatch(domain)
+        or not _HA_SERVICE_SLUG_RE.fullmatch(service)
+    ):
+        raise ValueError("Parametry 'domain' oraz 'service' w call_service są nieprawidłowe.")
+    if domain in FORBIDDEN_SERVICE_DOMAINS:
+        raise ValueError(
+            f"Wywoływanie usług domeny '{domain}' przez call_service jest zablokowane przez politykę lokalną."
+        )
+    return domain, service
+
+
+def validate_adopt_params(params: dict[str, Any]) -> str:
+    """Validate `ai_models_adopt` payload (`{entry_id}`) and return `entry_id`."""
+    if not isinstance(params, dict) or set(params.keys()) != {"entry_id"}:
+        raise ValueError("Komenda 'ai_models_adopt' przyjmuje wyłącznie parametr 'entry_id'.")
+    entry_id = params.get("entry_id")
+    if (
+        not isinstance(entry_id, str)
+        or _has_control_chars(entry_id)
+        or not _CONFIG_ENTRY_ID_RE.fullmatch(entry_id)
+    ):
+        raise ValueError("Parametr 'entry_id' dla 'ai_models_adopt' jest nieprawidłowy.")
+    return entry_id
 
 
 def validate_apply_params(params: dict[str, Any]) -> tuple[str, str]:
@@ -849,7 +884,10 @@ class LocalPolicyEvaluator:
             return
 
         if method == "call_service":
-            domain = str(p.get("domain") or "")
+            try:
+                domain, _service = validate_call_service_target(p.get("domain"), p.get("service"))
+            except ValueError as exc:
+                raise LocalPolicyError(str(exc)) from exc
             if domain == "update":
                 self.require_level("updates", ACCESS_READ_ACTION, action_label="instalacja aktualizacji")
                 self.require_panel_action(allowed_actions, "install_updates")
@@ -981,13 +1019,22 @@ class LocalPolicyEvaluator:
                 raise LocalPolicyError("Komenda 'ai_models_status' nie przyjmuje parametrów.")
             return
 
-        if method in ("ai_models_apply", "ai_models_remove"):
-            action_lbl = "podpięcie modelu AI" if method == "ai_models_apply" else "odpięcie modelu AI"
-            self.require_level("ai_models", ACCESS_READ_ACTION_EDIT, action_label=action_lbl)
+        if method in ("ai_models_apply", "ai_models_remove", "ai_models_adopt"):
+            action_lbl_map = {
+                "ai_models_apply": "podpięcie modelu AI",
+                "ai_models_remove": "odpięcie modelu AI",
+                "ai_models_adopt": "przejęcie integracji modelu AI",
+            }
+            self.require_level("ai_models", ACCESS_READ_ACTION_EDIT, action_label=action_lbl_map[method])
             self.require_panel_action(allowed_actions, "control_entities")
             if method == "ai_models_apply":
                 try:
                     validate_apply_params(p)
+                except ValueError as exc:
+                    raise LocalPolicyError(str(exc)) from exc
+            elif method == "ai_models_adopt":
+                try:
+                    validate_adopt_params(p)
                 except ValueError as exc:
                     raise LocalPolicyError(str(exc)) from exc
             elif p:
