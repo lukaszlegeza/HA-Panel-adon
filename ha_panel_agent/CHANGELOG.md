@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.3.9
+- Poprawka: „Podepnij” odrzucało prawdziwy klucz instancji (`hpo_<prefiks>.<sekret>`, zawiera kropkę).
+
 ## 0.3.8
 - Podpinanie modelu językowego z panelu: komendy `ai_models_apply`, `ai_models_remove`, `ai_models_status` tworzą i usuwają integrację Ollama z agentem rozmowy „HA Panel”.
 - Adres proxy dodatek składa z własnego `server_url`; usuwa wyłącznie wpisy, które sam utworzył.

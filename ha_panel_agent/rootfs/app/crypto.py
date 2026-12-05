@@ -375,7 +375,7 @@ def validate_ha_rest_request(
 
 
 _MODEL_RE = re.compile(r"[A-Za-z0-9._:/\-]{1,128}")
-_API_KEY_RE = re.compile(r"hpo_[A-Za-z0-9_\-]{8,200}")
+_API_KEY_RE = re.compile(r"hpo_[A-Za-z0-9]{4,32}\.[A-Za-z0-9_\-]{16,200}")
 
 
 def validate_apply_params(params: dict[str, Any]) -> tuple[str, str]:

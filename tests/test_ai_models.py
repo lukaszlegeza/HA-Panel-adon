@@ -11,7 +11,7 @@ import pytest
 from test_addon import _ensure_aiohttp_stub  # also loads the add-on as `ha_panel_addon`
 from ha_panel_addon.crypto import LocalPolicyError, LocalPolicyEvaluator
 
-KEY = "hpo_abcdefgh_secretvalue"
+KEY = "hpo_1a2b3c4d.Ab-_secretsecretsecretvalue"
 APPLY = {"llm": {"model": "Qwen/Qwen3.8-27B-FP8", "api_key": KEY}}
 WRITABLE = {"read_only_mode": False, "allow_service_calls": True}
 
