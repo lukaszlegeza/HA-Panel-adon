@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.8
+- Podpinanie modelu językowego z panelu: komendy `ai_models_apply`, `ai_models_remove`, `ai_models_status` tworzą i usuwają integrację Ollama z agentem rozmowy „HA Panel”.
+- Adres proxy dodatek składa z własnego `server_url`; usuwa wyłącznie wpisy, które sam utworzył.
+- Zmiany wymagają `read_only_mode: false`, `allow_service_calls: true` i uprawnienia `control_entities`.
+
 ## 0.3.7
 - Dodano mapowanie `map: homeassistant_config (read_only: false)` (montowane w `/homeassistant`) oraz nową opcję konfiguracji `allow_custom_sentences` (domyślnie `false`).
 - Dodano dwie dedykowane komendy RPC bez parametru ścieżki (`read_custom_sentences`, `write_custom_sentences`) operujące wyłącznie na stałym pliku `/homeassistant/custom_sentences/pl/ha_panel.yaml`: odmowa dowiązań symbolicznych (symlink) na każdym segmencie ścieżki, limit rozmiaru 64 KiB, bezpieczny parser YAML z odrzucaniem duplikatów kluczy i ścisłą walidacją schematu (tylko dozwolone klucze, biała lista wbudowanych intencji HA bez nieznanych intencji wymagających `intent_script`, wymóg `allow_sensitive: true` dla zamków/alarmów/drzwi/bram/otwierania osłon), kopia `.bak` przed zapisem, zapis atomowy (`fsync` + `os.replace`) oraz przeładowanie `conversation.reload`.

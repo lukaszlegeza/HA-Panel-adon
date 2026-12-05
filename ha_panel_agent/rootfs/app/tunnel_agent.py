@@ -13,7 +13,9 @@ from typing import Any
 
 import aiohttp
 
+from .ai_models import AIModelsManager
 from .const import (
+    AI_MODELS_STATE_FILENAME,
     AGENT_VERSION_HEADER,
     DEFAULT_HA_CONFIG_DIR,
     DEFAULT_WS_PATH,
@@ -27,6 +29,7 @@ from .const import (
     OPT_VERIFY_SSL,
 )
 from .crypto import (
+    validate_apply_params,
     AntiReplayValidator,
     BackupCryptoError,
     LocalPolicyError,
@@ -72,6 +75,7 @@ class HAPanelAddonAgent:
         self.options = dict(options or {})
         self.store = store or CredentialsStore()
         self.bridge = bridge or HomeAssistantBridge()
+        self.ai_models = AIModelsManager(self.bridge, self.store.path.with_name(AI_MODELS_STATE_FILENAME))
         self._ha_config_dir = Path(
             ha_config_dir
             if ha_config_dir is not None
@@ -299,6 +303,20 @@ class HAPanelAddonAgent:
                 content_b64=params.get("content_b64"),
                 content_type=params.get("content_type"),
             )
+        if method == "ai_models_status":
+            data = await self.ai_models.status(ha_session)
+            data["writable"] = (not policy.read_only_mode) and policy.allow_service_calls
+            return data
+        if method == "ai_models_apply":
+            model, api_key = validate_apply_params(params)
+            creds = self.store.load()
+            if creds is None:
+                raise HABridgeError("api_error", "Dodatek nie jest sparowany.")
+            return await self.ai_models.apply_llm(
+                ha_session, server_url=creds.server_url, model=model, api_key=api_key
+            )
+        if method == "ai_models_remove":
+            return await self.ai_models.remove(ha_session)
         if method == "read_custom_sentences":
             try:
                 data = await asyncio.to_thread(read_custom_sentences_file, self._ha_config_dir)

@@ -20,6 +20,7 @@ Dodatek **HA Panel Agent** łączy Twoją instancję Home Assistant OS / Supervi
   - `allow_cloud_backups` — zezwala na wykonywanie i wysyłanie zaszyfrowanych kopii zapasowych `.enc`.
   - `allow_custom_sentences` — (domyślnie `false`) zezwala na zapis jednego stałego pliku `custom_sentences/pl/ha_panel.yaml` oraz przeładowanie `conversation.reload` przy wyłączonym `read_only_mode`.
   - `allow_view_logs` — zezwala na podgląd dziennika błędów HA.
+- **Modele AI z panelu (od 0.3.8):** panel może utworzyć integrację Ollama z agentem rozmowy „HA Panel” (adres `<server_url>/ollama`, klucz per instancja). Wymaga `read_only_mode: false` i `allow_service_calls: true`. Home Assistant musi osiągać `server_url` i ufać jego certyfikatowi (`verify_ssl` dodatku nie dotyczy integracji Ollama). Dodatek usuwa tylko wpisy, które sam utworzył.
 - **Mapowanie katalogu konfiguracji (`homeassistant_config`, od 0.3.7):**
   - Aby zapisywać plik `custom_sentences/pl/ha_panel.yaml`, dodatek deklaruje w `config.yaml` mapowanie `homeassistant_config` (`read_only: false`, montowane w kontenerze w `/homeassistant`).
   - **Jawna informacja o zakresie dostępu:** to mapowanie daje kontenerowi dodatku techniczny dostęp do całego katalogu konfiguracji Home Assistanta (w tym również do `secrets.yaml` i innych plików YAML).

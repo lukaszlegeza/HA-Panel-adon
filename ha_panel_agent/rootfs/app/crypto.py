@@ -374,6 +374,25 @@ def validate_ha_rest_request(
     raise ValueError(f"Ścieżka REST HA '{clean_path}' nie jest dozwolona przez agenta.")
 
 
+_MODEL_RE = re.compile(r"[A-Za-z0-9._:/\-]{1,128}")
+_API_KEY_RE = re.compile(r"hpo_[A-Za-z0-9_\-]{8,200}")
+
+
+def validate_apply_params(params: dict[str, Any]) -> tuple[str, str]:
+    """Return `(model, api_key)` or raise ValueError; any other key (e.g. a URL) is rejected."""
+    if set(params) != {"llm"} or not isinstance(params["llm"], dict):
+        raise ValueError("Komenda 'ai_models_apply' przyjmuje wyłącznie obiekt 'llm'.")
+    llm = params["llm"]
+    if set(llm) != {"model", "api_key"}:
+        raise ValueError("Obiekt 'llm' musi zawierać dokładnie 'model' i 'api_key'.")
+    model, api_key = llm["model"], llm["api_key"]
+    if not isinstance(model, str) or not _MODEL_RE.fullmatch(model):
+        raise ValueError("Nieprawidłowa nazwa modelu.")
+    if not isinstance(api_key, str) or not _API_KEY_RE.fullmatch(api_key):
+        raise ValueError("Nieprawidłowy format klucza API.")
+    return model, api_key
+
+
 class ReplayProtectionError(Exception):
     """Raised when an incoming WebSocket RPC frame fails HMAC or anti-replay validation."""
 
@@ -760,6 +779,27 @@ class LocalPolicyEvaluator:
 
         elif method == "get_host_metrics":
             # Strictly read-only container telemetry; allowed in read_only_mode
+            return
+
+        elif method == "ai_models_status":
+            if p:
+                raise LocalPolicyError("Komenda 'ai_models_status' nie przyjmuje parametrów.")
+            return
+
+        elif method in ("ai_models_apply", "ai_models_remove"):
+            if self.read_only_mode or not self.allow_service_calls:
+                raise LocalPolicyError(
+                    "Podpinanie modeli AI wymaga wyłączenia read_only_mode oraz włączenia allow_service_calls."
+                )
+            if allowed_actions is not None and "control_entities" not in allowed_actions:
+                raise LocalPolicyError("Brak uprawnienia 'control_entities'.", code="permission_denied")
+            if method == "ai_models_apply":
+                try:
+                    validate_apply_params(p)
+                except ValueError as exc:
+                    raise LocalPolicyError(str(exc)) from exc
+            elif p:
+                raise LocalPolicyError("Komenda 'ai_models_remove' nie przyjmuje parametrów.")
             return
 
         elif method == "read_custom_sentences":
