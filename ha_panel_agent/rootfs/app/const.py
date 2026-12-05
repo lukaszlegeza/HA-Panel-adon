@@ -1,7 +1,7 @@
 """Constants for the HA Panel Agent Home Assistant Add-on."""
 
 ADDON_NAME = "ha_panel_agent"
-ADDON_VERSION = "0.3.9"
+ADDON_VERSION = "0.3.10"
 AGENT_VERSION_HEADER = f"addon-{ADDON_VERSION}"
 
 DEFAULT_OPTIONS_PATH = "/data/options.json"
@@ -23,6 +23,27 @@ MAX_BACKOFF_SECONDS = 60
 OPT_SERVER_URL = "server_url"
 OPT_PAIRING_CODE = "pairing_code"
 OPT_VERIFY_SSL = "verify_ssl"
+OPT_BACKUP_ENCRYPTION_KEY = "backup_encryption_key"
+OPT_LOG_LEVEL = "log_level"
+
+# Access level options (v0.3.10+)
+OPT_ACCESS_LEVEL_GLOBAL = "access_level_global"
+OPT_ACCESS_ENTITIES = "access_entities"
+OPT_ACCESS_CUSTOM_SENTENCES = "access_custom_sentences"
+OPT_ACCESS_UPDATES = "access_updates"
+OPT_ACCESS_BACKUPS = "access_backups"
+OPT_ACCESS_AI_MODELS = "access_ai_models"
+OPT_ACCESS_LOGS = "access_logs"
+OPT_ACCESS_METRICS = "access_metrics"
+OPT_ACCESS_HA_USERS = "access_ha_users"
+
+ACCESS_OFF = "off"
+ACCESS_READ = "read"
+ACCESS_READ_ACTION = "read_action"
+ACCESS_READ_ACTION_EDIT = "read_action_edit"
+ACCESS_GLOBAL = "global"
+
+# Legacy boolean option keys (migrated automatically on 0.3.10 startup / read)
 OPT_READ_ONLY_MODE = "read_only_mode"
 OPT_ALLOW_SERVICE_CALLS = "allow_service_calls"
 OPT_ALLOW_REMOTE_UPDATES = "allow_remote_updates"
@@ -30,8 +51,18 @@ OPT_ALLOW_CLOUD_BACKUPS = "allow_cloud_backups"
 OPT_ALLOW_CUSTOM_SENTENCES = "allow_custom_sentences"
 OPT_ALLOW_VIEW_LOGS = "allow_view_logs"
 OPT_COLLECT_HOST_METRICS = "collect_host_metrics"
-OPT_BACKUP_ENCRYPTION_KEY = "backup_encryption_key"
-OPT_LOG_LEVEL = "log_level"
+
+LEGACY_POLICY_OPTION_KEYS = frozenset(
+    {
+        OPT_READ_ONLY_MODE,
+        OPT_ALLOW_SERVICE_CALLS,
+        OPT_ALLOW_REMOTE_UPDATES,
+        OPT_ALLOW_CLOUD_BACKUPS,
+        OPT_ALLOW_CUSTOM_SENTENCES,
+        OPT_ALLOW_VIEW_LOGS,
+        OPT_COLLECT_HOST_METRICS,
+    }
+)
 
 # Anti-replay protection limits
 ANTI_REPLAY_WINDOW_SECONDS = 30

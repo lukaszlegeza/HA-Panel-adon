@@ -1,12 +1,14 @@
-"""Strict, fixed-path reader/writer for Home Assistant `custom_sentences/pl/ha_panel.yaml`.
+"""Strict, fixed-path reader/writer for `custom_sentences/pl/ha_panel.yaml` and read-only lister for `custom_sentences/pl/**/*.yaml`.
 
 Security invariants:
-- NO path parameter is ever accepted from callers: the target file is strictly fixed to
-  `<ha_config_dir>/custom_sentences/pl/ha_panel.yaml`.
-- Never reads, lists, or touches `secrets.yaml`, user `custom_sentences` files, or any other file.
+- NO path parameter is ever accepted from callers: write operations touch ONLY the fixed file
+  `<ha_config_dir>/custom_sentences/pl/ha_panel.yaml`, and read-only listing scans ONLY
+  `<ha_config_dir>/custom_sentences/pl/**/*.yaml`.
+- Never reads, lists, or touches `secrets.yaml` or anything outside `custom_sentences/pl/`.
 - Refuses symlinks (and directory escapes) in EVERY path component, including the backup file.
-- Enforces a strict UTF-8 byte size limit (64 KiB) on both read and write.
-- Safe YAML parsing (`SafeLoader` with duplicate-key rejection) + strict schema validation:
+- Enforces strict UTF-8 byte size limits (64 KiB on `ha_panel.yaml` read/write; 50 files / 256 KiB
+  per file / 1 MiB total on `list_custom_sentences`).
+- Safe YAML parsing (`SafeLoader` with duplicate-key rejection) + strict schema validation for writes:
   only allowed keys, verified HA built-in intent names (never unknown intents needing
   `intent_script`), no Jinja templates, and explicit `allow_sensitive=True` required for
   lock/alarm/door/gate/garage/cover-opening sentences.
@@ -20,14 +22,21 @@ import hashlib
 import os
 import re
 import secrets
+import stat
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 import yaml
 
-from .const import CUSTOM_SENTENCES_REL_PARTS, DEFAULT_HA_CONFIG_DIR
+from .const import ADDON_VERSION, CUSTOM_SENTENCES_REL_PARTS, DEFAULT_HA_CONFIG_DIR
 
 MAX_CUSTOM_SENTENCES_BYTES = 64 * 1024  # 64 KiB
+LIST_MAX_FILES = 50
+LIST_MAX_FILE_BYTES = 256 * 1024  # 256 KiB
+LIST_MAX_TOTAL_BYTES = 1024 * 1024  # 1 MiB
+CUSTOM_SENTENCES_BASE_DIR = "/".join(CUSTOM_SENTENCES_REL_PARTS[:-1])
+MANAGED_CUSTOM_SENTENCES_PATH = "/".join(CUSTOM_SENTENCES_REL_PARTS)
 MAX_INTENTS = 50
 MAX_DATA_BLOCKS_PER_INTENT = 50
 MAX_SENTENCES_PER_BLOCK = 50
@@ -776,4 +785,237 @@ def write_custom_sentences_file(
         "sha256": new_sha,
         "size_bytes": len(new_bytes),
         "backup_created": backup_created,
+    }
+
+
+def _is_within_dir(real_path: str, real_base_dir: str) -> bool:
+    try:
+        return os.path.commonpath([real_base_dir, real_path]) == real_base_dir and real_path != real_base_dir
+    except ValueError:
+        return False
+
+
+def _read_regular_file_limited(path: Path, *, max_bytes: int) -> tuple[bytes | None, float | None, str | None]:
+    """Read regular file bytes safely with O_NOFOLLOW. Returns `(raw, mtime, skip_reason)`."""
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError:
+        if os.path.islink(path):
+            return None, None, "symlink"
+        return None, None, "unreadable"
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            return None, None, "not_regular_file"
+        if st.st_size > max_bytes:
+            return None, None, "too_large"
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            chunk = os.read(fd, 8192)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                return None, None, "too_large"
+            chunks.append(chunk)
+        return b"".join(chunks), float(st.st_mtime), None
+    except OSError:
+        return None, None, "unreadable"
+    finally:
+        os.close(fd)
+
+
+def list_custom_sentences_files(
+    config_root: str | Path = DEFAULT_HA_CONFIG_DIR,
+    *,
+    access_level: str = "read",
+    max_files: int = LIST_MAX_FILES,
+    max_file_bytes: int = LIST_MAX_FILE_BYTES,
+    max_total_bytes: int = LIST_MAX_TOTAL_BYTES,
+) -> dict[str, Any]:
+    """Recursively read raw UTF-8 `custom_sentences/pl/**/*.yaml` files without parsing or writing.
+
+    Strictly read-only, fixed language `pl`, refuses symlinks and path escapes outside
+    `custom_sentences/pl`, enforces file/size/total byte limits, and returns sorted paths.
+    """
+    limits_meta = {
+        "max_files": max_files,
+        "max_file_bytes": max_file_bytes,
+        "max_total_bytes": max_total_bytes,
+    }
+    empty_resp = {
+        "language": "pl",
+        "base_dir": CUSTOM_SENTENCES_BASE_DIR,
+        "addon_version": ADDON_VERSION,
+        "access_level": access_level,
+        "files": [],
+        "skipped": [],
+        "total_files": 0,
+        "total_bytes": 0,
+        "limits": limits_meta,
+    }
+
+    root = Path(config_root)
+    if not root.exists():
+        raise CustomSentencesSecurityError(
+            f"Katalog konfiguracji Home Assistant ({root}) nie jest dostępny w kontenerze dodatku."
+        )
+    _check_not_symlink(root, str(root))
+    if not root.is_dir():
+        raise CustomSentencesSecurityError("Ścieżka katalogu konfiguracji Home Assistant nie jest katalogiem.")
+
+    real_root = os.path.realpath(root)
+
+    # Check base components `custom_sentences` and `custom_sentences/pl`
+    cs_dir = root / CUSTOM_SENTENCES_REL_PARTS[0]
+    if not os.path.lexists(cs_dir):
+        return empty_resp
+    _check_not_symlink(cs_dir, CUSTOM_SENTENCES_REL_PARTS[0])
+    if not cs_dir.is_dir():
+        raise CustomSentencesSecurityError("Element ścieżki 'custom_sentences' nie jest katalogiem.")
+
+    pl_dir = cs_dir / CUSTOM_SENTENCES_REL_PARTS[1]
+    if not os.path.lexists(pl_dir):
+        return empty_resp
+    _check_not_symlink(pl_dir, CUSTOM_SENTENCES_REL_PARTS[1])
+    if not pl_dir.is_dir():
+        raise CustomSentencesSecurityError("Element ścieżki 'custom_sentences/pl' nie jest katalogiem.")
+
+    expected_real_pl = os.path.join(real_root, *CUSTOM_SENTENCES_REL_PARTS[:-1])
+    real_pl_dir = os.path.realpath(pl_dir)
+    if real_pl_dir != expected_real_pl:
+        raise CustomSentencesSecurityError(
+            "Wykryto przekierowanie ścieżki custom_sentences/pl poza katalog konfiguracji HA."
+        )
+
+    candidates: list[tuple[str, Path]] = []
+    skipped: list[dict[str, str]] = []
+
+    def _walk(current_dir: Path, rel_parts: tuple[str, ...]) -> None:
+        try:
+            entries = sorted(os.scandir(current_dir), key=lambda e: e.name)
+        except OSError:
+            return
+        for entry in entries:
+            entry_path = Path(entry.path)
+            entry_rel_parts = (*rel_parts, entry.name)
+            rel_posix = "/".join((CUSTOM_SENTENCES_BASE_DIR, *entry_rel_parts))
+
+            if os.path.islink(entry_path):
+                # Never follow symlinks (file or directory)
+                if entry.name.endswith(".yaml") or entry_path.is_dir():
+                    skipped.append({"file_path": rel_posix, "reason": "symlink"})
+                continue
+
+            try:
+                lstat_res = os.lstat(entry_path)
+            except OSError:
+                if entry.name.endswith(".yaml"):
+                    skipped.append({"file_path": rel_posix, "reason": "unreadable"})
+                continue
+
+            if stat.S_ISDIR(lstat_res.st_mode):
+                if entry.name.endswith(".yaml"):
+                    skipped.append({"file_path": rel_posix, "reason": "not_regular_file"})
+                    continue
+                real_sub = os.path.realpath(entry_path)
+                if not _is_within_dir(real_sub, real_pl_dir):
+                    skipped.append({"file_path": rel_posix, "reason": "outside_dir"})
+                    continue
+                _walk(entry_path, entry_rel_parts)
+                continue
+
+            if not entry.name.endswith(".yaml"):
+                continue
+
+            if not stat.S_ISREG(lstat_res.st_mode):
+                skipped.append({"file_path": rel_posix, "reason": "not_regular_file"})
+                continue
+
+            candidates.append((rel_posix, entry_path))
+
+    _walk(pl_dir, ())
+    candidates.sort(key=lambda pair: pair[0])
+
+    files: list[dict[str, Any]] = []
+    total_bytes = 0
+
+    for file_path, full_path in candidates:
+        if os.path.islink(full_path):
+            skipped.append({"file_path": file_path, "reason": "symlink"})
+            continue
+
+        real_file = os.path.realpath(full_path)
+        if not _is_within_dir(real_file, real_pl_dir):
+            skipped.append({"file_path": file_path, "reason": "outside_dir"})
+            continue
+
+        try:
+            st = os.lstat(full_path)
+        except OSError:
+            skipped.append({"file_path": file_path, "reason": "unreadable"})
+            continue
+
+        if not stat.S_ISREG(st.st_mode):
+            skipped.append({"file_path": file_path, "reason": "not_regular_file"})
+            continue
+
+        if len(files) >= max_files:
+            skipped.append({"file_path": file_path, "reason": "limit_files"})
+            continue
+
+        if st.st_size > max_file_bytes:
+            skipped.append({"file_path": file_path, "reason": "too_large"})
+            continue
+
+        if total_bytes + st.st_size > max_total_bytes:
+            skipped.append({"file_path": file_path, "reason": "limit_total"})
+            continue
+
+        raw, mtime, skip_reason = _read_regular_file_limited(full_path, max_bytes=max_file_bytes)
+        if skip_reason is not None or raw is None:
+            skipped.append({"file_path": file_path, "reason": skip_reason or "unreadable"})
+            continue
+
+        if total_bytes + len(raw) > max_total_bytes:
+            skipped.append({"file_path": file_path, "reason": "limit_total"})
+            continue
+
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            skipped.append({"file_path": file_path, "reason": "unreadable"})
+            continue
+
+        modified_at = (
+            datetime.fromtimestamp(mtime, tz=timezone.utc).isoformat()
+            if mtime is not None
+            else datetime.fromtimestamp(st.st_mtime, tz=timezone.utc).isoformat()
+        )
+        files.append(
+            {
+                "file_path": file_path,
+                "managed_by_panel": file_path == MANAGED_CUSTOM_SENTENCES_PATH,
+                "size_bytes": len(raw),
+                "sha256": _sha256_hex(raw),
+                "modified_at": modified_at,
+                "content": text,
+                "truncated": False,
+            }
+        )
+        total_bytes += len(raw)
+
+    skipped.sort(key=lambda item: item["file_path"])
+    return {
+        "language": "pl",
+        "base_dir": CUSTOM_SENTENCES_BASE_DIR,
+        "addon_version": ADDON_VERSION,
+        "access_level": access_level,
+        "files": files,
+        "skipped": skipped,
+        "total_files": len(files),
+        "total_bytes": total_bytes,
+        "limits": limits_meta,
     }

@@ -9,7 +9,8 @@ Lekki agent uruchamiany jako dodatek Home Assistant OS, który zestawia wychodz�
 - **Zero otwartych portów** — połączenie jest zawsze inicjowane z Home Assistant na zewnątrz (HTTPS/WSS).
 - **Jednorazowe parowanie kodem** — po sparowaniu sekret instancji jest zapisywany lokalnie w `/data/credentials.json` (`0600`), a po stronie serwera przechowywany wyłącznie jako solony hash `scrypt`.
 - **Podpis HMAC-SHA256 + Anti-Replay** — każda komenda RPC jest podpisywana efemerycznym kluczem sesji i weryfikowana w oknie czasowym `±30s` z ochroną przed powtórzeniami (`60s` TTL).
-- **Lokalna kontrola uprawnień (Zero Trust)** — przełączniki w konfiguracji dodatku (`read_only_mode: true` domyślnie, `allow_service_calls`, `allow_remote_updates`, `allow_cloud_backups`, `allow_view_logs`) działają lokalnie po stronie HA przed wywołaniem jakiegokolwiek API.
+- **Lokalna kontrola uprawnień (Zero Trust, poziomy dostępu)** — globalny poziom `access_level_global` (domyślnie `read` — Tylko odczyt) oraz osobne poziomy per funkcja (`access_entities`, `access_custom_sentences`, `access_updates`, `access_backups`, `access_ai_models`, `access_logs`, `access_metrics`, `access_ha_users`: `off` / `read` / `read_action` / `read_action_edit` lub `global`) działają lokalnie po stronie HA przed wywołaniem jakiegokolwiek API (polityka domyślnie zamknięta).
+- **Bezpieczna obsługa `custom_sentences/pl`** — `list_custom_sentences` czyta w trybie tylko do odczytu pliki `custom_sentences/pl/**/*.yaml` (bez symlinków, z limitami), a zapis dotyczy wyłącznie jednego stałego pliku `custom_sentences/pl/ha_panel.yaml`.
 - **Szyfrowanie kopii zapasowych po stronie klienta (AES-256-GCM)** — klucz `backup_encryption_key` nigdy nie opuszcza Twojego Home Assistanta.
 
 ## Instalacja w Home Assistant OS / Supervised

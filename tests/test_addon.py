@@ -61,10 +61,15 @@ def test_addon_repository_and_manifest_structure() -> None:
         'slug: "ha_panel_agent"',
         "homeassistant_api: true",
         "hassio_api: true",
-        "read_only_mode: true",
-        "allow_service_calls: false",
-        "allow_remote_updates: false",
-        "allow_cloud_backups: false",
+        'access_level_global: "read"',
+        'access_entities: "global"',
+        'access_custom_sentences: "global"',
+        'access_updates: "global"',
+        'access_backups: "global"',
+        'access_ai_models: "global"',
+        'access_logs: "global"',
+        'access_metrics: "global"',
+        'access_ha_users: "global"',
         "backup_encryption_key:",
     ):
         assert required_key in config_yaml
@@ -150,12 +155,19 @@ def test_crypto_hmac_anti_replay_and_backup_encryption() -> None:
 
 
 def test_local_policy_defaults_and_overrides() -> None:
-    # Default options are strictly read-only
+    # Default options are strictly read-only (`access_level_global: read`)
     default_policy = LocalPolicyEvaluator({})
-    assert default_policy.read_only_mode is True
+    assert default_policy.global_level == "read"
+    assert default_policy.effective_level("entities") == "read"
     with pytest.raises(LocalPolicyError) as exc:
         default_policy.assert_allowed("call_service", {"domain": "light", "service": "turn_on"})
     assert exc.value.code == ERR_PERMISSION_DENIED_LOCAL
+    assert exc.value.details == {
+        "feature": "entities",
+        "option": "access_entities",
+        "effective": "read",
+        "required": "read_action",
+    }
 
     with pytest.raises(LocalPolicyError):
         default_policy.assert_allowed("create_encrypted_backup", {})
@@ -560,10 +572,10 @@ def test_addon_v035_host_metrics_policy_and_minimal_privileges(tmp_path: Path) -
     from ha_panel_addon.const import ADDON_VERSION
     from ha_panel_addon.host_metrics import collect_host_metrics
 
-    assert ADDON_VERSION == "0.3.9"
+    assert ADDON_VERSION == "0.3.10"
     config_yaml = (ADDON_DIR / "config.yaml").read_text(encoding="utf-8")
-    assert 'version: "0.3.9"' in config_yaml
-    assert "collect_host_metrics: true" in config_yaml
+    assert 'version: "0.3.10"' in config_yaml
+    assert 'access_metrics: "global"' in config_yaml
     # Ensure NO privilege escalation was added to config.yaml!
     for forbidden in ("privileged:", "full_access: true", "host_pid: true", "devices:"):
         assert forbidden not in config_yaml
@@ -1118,10 +1130,11 @@ def test_addon_v036_voice_assistant_ws_commands_and_strict_validation(
     from ha_panel_addon.const import ADDON_VERSION
     from ha_panel_addon.ha_bridge import HABridgeError, HomeAssistantBridge
 
-    assert ADDON_VERSION == "0.3.9"
+    assert ADDON_VERSION == "0.3.10"
     changelog = (ADDON_DIR / "CHANGELOG.md").read_text(encoding="utf-8")
     assert "## 0.3.6" in changelog
     assert "## 0.3.7" in changelog
+    assert "## 0.3.10" in changelog
 
     ro = LocalPolicyEvaluator({"read_only_mode": True, "allow_service_calls": False})
     rw_no_svc = LocalPolicyEvaluator({"read_only_mode": False, "allow_service_calls": False})
@@ -1282,13 +1295,13 @@ def test_addon_v036_voice_assistant_ws_commands_and_strict_validation(
 def test_addon_v037_custom_sentences_manifest_docs_and_policy() -> None:
     from ha_panel_addon.const import ADDON_VERSION
 
-    assert ADDON_VERSION == "0.3.9"
+    assert ADDON_VERSION == "0.3.10"
     config_yaml = (ADDON_DIR / "config.yaml").read_text(encoding="utf-8")
-    assert 'version: "0.3.9"' in config_yaml
+    assert 'version: "0.3.10"' in config_yaml
     assert "type: homeassistant_config" in config_yaml
     assert "read_only: false" in config_yaml
-    assert "allow_custom_sentences: false" in config_yaml
-    assert 'allow_custom_sentences: "bool"' in config_yaml
+    assert 'access_custom_sentences: "global"' in config_yaml
+    assert 'access_custom_sentences: "list(global|off|read|read_action_edit)"' in config_yaml
 
     reqs = (ADDON_DIR / "requirements.txt").read_text(encoding="utf-8")
     assert "PyYAML" in reqs
@@ -1297,11 +1310,11 @@ def test_addon_v037_custom_sentences_manifest_docs_and_policy() -> None:
     assert "homeassistant_config" in docs
     assert "secrets.yaml" in docs
     assert "custom_sentences/pl/ha_panel.yaml" in docs
-    assert "allow_custom_sentences" in docs
+    assert "access_custom_sentences" in docs
 
     for lang_file in ("pl.yaml", "en.yaml"):
         tr = (ADDON_DIR / "translations" / lang_file).read_text(encoding="utf-8")
-        assert "allow_custom_sentences:" in tr
+        assert "access_custom_sentences:" in tr
 
     valid_yaml = (
         'language: "pl"\n'
@@ -1312,9 +1325,9 @@ def test_addon_v037_custom_sentences_manifest_docs_and_policy() -> None:
         '          - "odpal {name}"\n'
     )
 
-    # Default policy: read_only_mode=True, allow_custom_sentences=False -> read allowed (empty params), write blocked
+    # Default policy: global=read, custom_sentences=global -> read allowed (empty params), write blocked
     default_pol = LocalPolicyEvaluator({})
-    assert default_pol.allow_custom_sentences is False
+    assert default_pol.effective_level("custom_sentences") == "read"
     default_pol.assert_allowed("read_custom_sentences", {})
     with pytest.raises(LocalPolicyError):
         default_pol.assert_allowed("read_custom_sentences", {"path": "../secrets.yaml"})
@@ -1325,18 +1338,18 @@ def test_addon_v037_custom_sentences_manifest_docs_and_policy() -> None:
             allowed_actions=["manage_automations"],
         )
 
-    # read_only_mode=False, allow_custom_sentences=False -> write STILL blocked
+    # Legacy read_only_mode=False, allow_custom_sentences=False -> migrated to read -> write STILL blocked
     opt_off = LocalPolicyEvaluator({"read_only_mode": False, "allow_custom_sentences": False})
-    with pytest.raises(LocalPolicyError, match="allow_custom_sentences"):
+    with pytest.raises(LocalPolicyError, match="access_custom_sentences"):
         opt_off.assert_allowed(
             "write_custom_sentences",
             {"content": valid_yaml},
             allowed_actions=["manage_automations"],
         )
 
-    # read_only_mode=True, allow_custom_sentences=True -> write STILL blocked
+    # Legacy read_only_mode=True, allow_custom_sentences=True -> migrated to read -> write STILL blocked
     ro_on = LocalPolicyEvaluator({"read_only_mode": True, "allow_custom_sentences": True})
-    with pytest.raises(LocalPolicyError, match="read_only_mode"):
+    with pytest.raises(LocalPolicyError, match="access_custom_sentences"):
         ro_on.assert_allowed(
             "write_custom_sentences",
             {"content": valid_yaml},

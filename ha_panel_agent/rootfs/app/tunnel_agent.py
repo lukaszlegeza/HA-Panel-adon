@@ -15,6 +15,7 @@ import aiohttp
 
 from .ai_models import AIModelsManager
 from .const import (
+    ACCESS_READ_ACTION_EDIT,
     AI_MODELS_STATE_FILENAME,
     AGENT_VERSION_HEADER,
     DEFAULT_HA_CONFIG_DIR,
@@ -23,7 +24,6 @@ from .const import (
     INITIAL_BACKOFF_SECONDS,
     MAX_BACKOFF_SECONDS,
     OPT_BACKUP_ENCRYPTION_KEY,
-    OPT_COLLECT_HOST_METRICS,
     OPT_PAIRING_CODE,
     OPT_SERVER_URL,
     OPT_VERIFY_SSL,
@@ -41,12 +41,13 @@ from .crypto import (
 )
 from .custom_sentences import (
     CustomSentencesError,
+    list_custom_sentences_files,
     read_custom_sentences_file,
     write_custom_sentences_file,
 )
 from .ha_bridge import HABridgeError, HomeAssistantBridge
 from .host_metrics import collect_host_metrics
-from .state_store import CredentialsStore, PairedCredentials, hash_pairing_code
+from .state_store import CredentialsStore, PairedCredentials, hash_pairing_code, migrate_legacy_options
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -72,7 +73,7 @@ class HAPanelAddonAgent:
         bridge: HomeAssistantBridge | None = None,
         ha_config_dir: str | Path | None = None,
     ) -> None:
-        self.options = dict(options or {})
+        self.options, self._needs_options_persist = migrate_legacy_options(options)
         self.store = store or CredentialsStore()
         self.bridge = bridge or HomeAssistantBridge()
         self.ai_models = AIModelsManager(self.bridge, self.store.path.with_name(AI_MODELS_STATE_FILENAME))
@@ -84,6 +85,24 @@ class HAPanelAddonAgent:
         self._stop_event = asyncio.Event()
         self._session_secret = ""
         self._anti_replay = AntiReplayValidator()
+
+    async def migrate_and_persist_options(self, ha_session: aiohttp.ClientSession) -> bool:
+        """Persist migrated legacy v<=0.3.9 options via Supervisor API on startup (fallback: in-memory)."""
+        if not self._needs_options_persist:
+            return False
+        if hasattr(self.bridge, "update_self_options"):
+            saved = await self.bridge.update_self_options(ha_session, self.options)
+            if saved:
+                self._needs_options_persist = False
+                _LOGGER.info(
+                    "Zmigrowano dawne opcje uprawnień (v<=0.3.9) na poziomy dostępu i zapisano przez Supervisor API."
+                )
+                return True
+        _LOGGER.warning(
+            "Zmigrowano dawne opcje uprawnień (v<=0.3.9) w pamięci — zapis przez Supervisor API nie powiódł się; "
+            "dodatek będzie mapować dawne klucze przy starcie do czasu ręcznego zapisania konfiguracji."
+        )
+        return False
 
     def stop(self) -> None:
         self._stop_event.set()
@@ -201,6 +220,8 @@ class HAPanelAddonAgent:
         policy = LocalPolicyEvaluator(self.options, allowed_config_flow_ids=allowed_flows)
         policy.assert_allowed(method, params, allowed_actions)
 
+        if method == "get_access_policy":
+            return policy.get_policy_snapshot()
         if method == "check_connection":
             return await self.bridge.check_connection(ha_session)
         if method == "get_config":
@@ -285,14 +306,6 @@ class HAPanelAddonAgent:
                 "encryption_algorithm": "AES-256-GCM",
             }
         if method == "get_host_metrics":
-            if not bool(self.options.get(OPT_COLLECT_HOST_METRICS, True)):
-                return {
-                    "source": "addon_host",
-                    "disabled": True,
-                    "temperature_c": None,
-                    "temperature_available": False,
-                    "temperature_unavailable_reason": "Zbieranie metryk hosta jest wyłączone w konfiguracji dodatku (collect_host_metrics=false).",
-                }
             return await asyncio.to_thread(collect_host_metrics)
         if method == "fetch_ha_image":
             return await self.bridge.fetch_ha_image(ha_session, params.get("path"))
@@ -305,7 +318,8 @@ class HAPanelAddonAgent:
             )
         if method == "ai_models_status":
             data = await self.ai_models.status(ha_session)
-            data["writable"] = (not policy.read_only_mode) and policy.allow_service_calls
+            data["access_level"] = policy.effective_level("ai_models")
+            data["writable"] = policy.has_level("ai_models", ACCESS_READ_ACTION_EDIT)
             return data
         if method == "ai_models_apply":
             model, api_key = validate_apply_params(params)
@@ -322,10 +336,21 @@ class HAPanelAddonAgent:
                 data = await asyncio.to_thread(read_custom_sentences_file, self._ha_config_dir)
             except CustomSentencesError as exc:
                 raise HABridgeError(exc.code, exc.message) from exc
-            data["read_only_mode"] = policy.read_only_mode
-            data["allow_custom_sentences"] = policy.allow_custom_sentences
-            data["writable"] = (not policy.read_only_mode) and policy.allow_custom_sentences
+            writable = policy.has_level("custom_sentences", ACCESS_READ_ACTION_EDIT)
+            data["access_level"] = policy.effective_level("custom_sentences")
+            data["writable"] = writable
+            data["read_only_mode"] = False
+            data["allow_custom_sentences"] = writable
             return data
+        if method == "list_custom_sentences":
+            try:
+                return await asyncio.to_thread(
+                    list_custom_sentences_files,
+                    self._ha_config_dir,
+                    access_level=policy.effective_level("custom_sentences"),
+                )
+            except CustomSentencesError as exc:
+                raise HABridgeError(exc.code, exc.message) from exc
         if method == "write_custom_sentences":
             try:
                 res = await asyncio.to_thread(
@@ -398,12 +423,15 @@ class HAPanelAddonAgent:
             )
         except LocalPolicyError as exc:
             await self.bridge.write_logbook_denial(ha_session, method, exc.message)
+            err_payload: dict[str, Any] = {"code": exc.code, "message": exc.message}
+            if exc.details is not None:
+                err_payload["details"] = exc.details
             await ws.send_json(
                 {
                     "type": "rpc_response",
                     "request_id": request_id,
                     "ok": False,
-                    "error": {"code": exc.code, "message": exc.message},
+                    "error": err_payload,
                 }
             )
         except HABridgeError as exc:
@@ -477,6 +505,7 @@ class HAPanelAddonAgent:
             aiohttp.ClientSession(connector=ext_connector) as ext_session,
             aiohttp.ClientSession(connector=ha_connector) as ha_session,
         ):
+            await self.migrate_and_persist_options(ha_session)
             creds: PairedCredentials | None = None
             while not self._stop_event.is_set() and creds is None:
                 try:
@@ -520,10 +549,10 @@ class HAPanelAddonAgent:
                                         creds.instance_secret, nonce
                                     )
                                     _LOGGER.info(
-                                        "Tunel WSS aktywny dla instancji '%s' (%s). Polityka read_only_mode=%s.",
+                                        "Tunel WSS aktywny dla instancji '%s' (%s). Polityka access_level_global=%s.",
                                         creds.instance_name,
                                         creds.instance_id,
-                                        LocalPolicyEvaluator(self.options).read_only_mode,
+                                        LocalPolicyEvaluator(self.options).global_level,
                                     )
                                     await self._send_snapshot_push(ws, ha_session)
                                     if hb_task is None:

@@ -7,10 +7,12 @@ import binascii
 import hashlib
 import hmac
 import json
+import logging
 import os
 import re
 import time
 from collections.abc import Callable, Collection
+from dataclasses import dataclass
 from typing import Any
 
 from cryptography.exceptions import InvalidTag
@@ -19,17 +21,29 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 
 from .const import (
+    ACCESS_GLOBAL,
+    ACCESS_OFF,
+    ACCESS_READ,
+    ACCESS_READ_ACTION,
+    ACCESS_READ_ACTION_EDIT,
+    ADDON_VERSION,
     ANTI_REPLAY_WINDOW_SECONDS,
     ERR_PERMISSION_DENIED_LOCAL,
-    OPT_ALLOW_CLOUD_BACKUPS,
-    OPT_ALLOW_CUSTOM_SENTENCES,
-    OPT_ALLOW_REMOTE_UPDATES,
-    OPT_ALLOW_SERVICE_CALLS,
-    OPT_ALLOW_VIEW_LOGS,
-    OPT_READ_ONLY_MODE,
+    OPT_ACCESS_AI_MODELS,
+    OPT_ACCESS_BACKUPS,
+    OPT_ACCESS_CUSTOM_SENTENCES,
+    OPT_ACCESS_ENTITIES,
+    OPT_ACCESS_HA_USERS,
+    OPT_ACCESS_LEVEL_GLOBAL,
+    OPT_ACCESS_LOGS,
+    OPT_ACCESS_METRICS,
+    OPT_ACCESS_UPDATES,
     REQUEST_ID_CACHE_TTL_SECONDS,
 )
 from .custom_sentences import CustomSentencesValidationError, validate_custom_sentences_yaml
+from .state_store import migrate_legacy_options
+
+_LOGGER = logging.getLogger(__name__)
 
 BACKUP_MAGIC_HEADER = b"HAPBENC1"
 BACKUP_SALT_LEN = 16
@@ -403,12 +417,19 @@ class ReplayProtectionError(Exception):
 
 
 class LocalPolicyError(Exception):
-    """Raised when a command is blocked by local Add-on configuration switches."""
+    """Raised when a command is blocked by local Add-on access policy."""
 
-    def __init__(self, message: str, *, code: str = ERR_PERMISSION_DENIED_LOCAL) -> None:
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: str = ERR_PERMISSION_DENIED_LOCAL,
+        details: dict[str, Any] | None = None,
+    ) -> None:
         super().__init__(message)
         self.code = code
         self.message = message
+        self.details = dict(details) if details is not None else None
 
 
 class BackupCryptoError(Exception):
@@ -532,8 +553,163 @@ class AntiReplayValidator:
         self._seen[request_id] = now
 
 
+ACCESS_LEVEL_ORDER: dict[str, int] = {
+    ACCESS_OFF: 0,
+    ACCESS_READ: 1,
+    ACCESS_READ_ACTION: 2,
+    ACCESS_READ_ACTION_EDIT: 3,
+}
+
+GLOBAL_ALLOWED_LEVELS: tuple[str, ...] = (
+    ACCESS_READ,
+    ACCESS_READ_ACTION,
+    ACCESS_READ_ACTION_EDIT,
+)
+
+ACCESS_LEVEL_LABELS_PL: dict[str, str] = {
+    ACCESS_OFF: "Wyłączone",
+    ACCESS_READ: "Tylko odczyt",
+    ACCESS_READ_ACTION: "Odczyt i akcja",
+    ACCESS_READ_ACTION_EDIT: "Odczyt, akcja i edycja",
+}
+
+
+@dataclass(frozen=True)
+class FeaturePolicySpec:
+    feature: str
+    option: str
+    label_pl: str
+    allowed_levels: tuple[str, ...]
+
+
+FEATURE_SPECS: dict[str, FeaturePolicySpec] = {
+    "entities": FeaturePolicySpec(
+        feature="entities",
+        option=OPT_ACCESS_ENTITIES,
+        label_pl="Encje, usługi i automatyzacje",
+        allowed_levels=(ACCESS_READ, ACCESS_READ_ACTION, ACCESS_READ_ACTION_EDIT),
+    ),
+    "custom_sentences": FeaturePolicySpec(
+        feature="custom_sentences",
+        option=OPT_ACCESS_CUSTOM_SENTENCES,
+        label_pl="Własne zdania",
+        allowed_levels=(ACCESS_OFF, ACCESS_READ, ACCESS_READ_ACTION_EDIT),
+    ),
+    "updates": FeaturePolicySpec(
+        feature="updates",
+        option=OPT_ACCESS_UPDATES,
+        label_pl="Aktualizacje i dodatki Supervisor",
+        allowed_levels=(ACCESS_READ, ACCESS_READ_ACTION),
+    ),
+    "backups": FeaturePolicySpec(
+        feature="backups",
+        option=OPT_ACCESS_BACKUPS,
+        label_pl="Kopie zapasowe",
+        allowed_levels=(ACCESS_READ, ACCESS_READ_ACTION),
+    ),
+    "ai_models": FeaturePolicySpec(
+        feature="ai_models",
+        option=OPT_ACCESS_AI_MODELS,
+        label_pl="Modele AI",
+        allowed_levels=(ACCESS_READ, ACCESS_READ_ACTION_EDIT),
+    ),
+    "logs": FeaturePolicySpec(
+        feature="logs",
+        option=OPT_ACCESS_LOGS,
+        label_pl="Logi systemowe",
+        allowed_levels=(ACCESS_OFF, ACCESS_READ),
+    ),
+    "metrics": FeaturePolicySpec(
+        feature="metrics",
+        option=OPT_ACCESS_METRICS,
+        label_pl="Metryki hosta",
+        allowed_levels=(ACCESS_OFF, ACCESS_READ),
+    ),
+    "ha_users": FeaturePolicySpec(
+        feature="ha_users",
+        option=OPT_ACCESS_HA_USERS,
+        label_pl="Użytkownicy Home Assistant",
+        allowed_levels=(ACCESS_READ, ACCESS_READ_ACTION_EDIT),
+    ),
+}
+
+_ENTITIES_READ_METHODS = frozenset(
+    {
+        "check_connection",
+        "get_config",
+        "get_states",
+        "get_state",
+        "get_repairs_issues",
+        "get_registries",
+        "fetch_diagnostics",
+        "get_automation_details",
+    }
+)
+
+_WS_READ_COMMANDS_FEATURE: dict[str, str] = {
+    "search/related": "entities",
+    "config/auth/list": "ha_users",
+    "person/list": "ha_users",
+    "backup/config/info": "backups",
+    "backup/agents/info": "backups",
+    "config/area_registry/list": "entities",
+    "config/entity_registry/list": "entities",
+    "config/entity_registry/get": "entities",
+    "zone/list": "entities",
+    "config/label_registry/list": "entities",
+    "homeassistant/expose_entity/list": "entities",
+    "assist_pipeline/pipeline/list": "entities",
+    "assist_pipeline/pipeline_debug/list": "entities",
+    "assist_pipeline/pipeline_debug/get": "entities",
+    "stt/engine/list": "entities",
+    "tts/engine/list": "entities",
+    "conversation/agent/list": "entities",
+    "wake_word/info": "entities",
+    "trace/list": "entities",
+    "trace/get": "entities",
+    "lovelace/dashboards/list": "entities",
+    "lovelace/config": "entities",
+}
+
+_WS_WRITE_COMMANDS_FEATURE: dict[str, str] = {
+    "config/area_registry/create": "entities",
+    "config/area_registry/update": "entities",
+    "config/area_registry/delete": "entities",
+    "config/entity_registry/update": "entities",
+    "homeassistant/expose_entity": "entities",
+    "config/auth/create": "ha_users",
+    "config/auth/update": "ha_users",
+    "config/auth/delete": "ha_users",
+    "config/auth_provider/homeassistant/create": "ha_users",
+    "config/auth_provider/homeassistant/admin_change_password": "ha_users",
+    "person/create": "ha_users",
+    "person/update": "ha_users",
+    "backup/config/update": "entities",
+    "assist_pipeline/pipeline/create": "entities",
+    "assist_pipeline/pipeline/update": "entities",
+    "assist_pipeline/pipeline/delete": "entities",
+    "assist_pipeline/pipeline/set_preferred": "entities",
+    "config_entries/update": "entities",
+    "config_entries/disable": "entities",
+    "lovelace/config/save": "entities",
+}
+
+
+def _clamp_level(target_level: str, allowed_levels: tuple[str, ...]) -> str:
+    """Clamp `target_level` down to the highest permitted level in `allowed_levels` without escalating."""
+    if target_level in allowed_levels:
+        return target_level
+    target_rank = ACCESS_LEVEL_ORDER.get(target_level)
+    if target_rank is None:
+        return allowed_levels[0]
+    lower_or_eq = [lvl for lvl in allowed_levels if ACCESS_LEVEL_ORDER[lvl] <= target_rank]
+    if lower_or_eq:
+        return max(lower_or_eq, key=lambda lvl: ACCESS_LEVEL_ORDER[lvl])
+    return min(allowed_levels, key=lambda lvl: ACCESS_LEVEL_ORDER[lvl])
+
+
 class LocalPolicyEvaluator:
-    """Enforces local Add-on policy switches before any Home Assistant API call is invoked."""
+    """Enforces unified, default-closed local Add-on access levels before any HA API call."""
 
     def __init__(
         self,
@@ -541,32 +717,120 @@ class LocalPolicyEvaluator:
         *,
         allowed_config_flow_ids: Collection[str] | None = None,
     ) -> None:
-        self._opts = dict(options or {})
+        normalized, migrated = migrate_legacy_options(options)
+        self._opts = normalized
+        self._migrated_in_memory = migrated
         self._allowed_config_flow_ids = frozenset(allowed_config_flow_ids or ())
+        self._global_level = self._resolve_global_level()
+        self._configured: dict[str, str] = {}
+        self._effective: dict[str, str] = {}
+        for feature_name, spec in FEATURE_SPECS.items():
+            cfg, eff = self._resolve_feature(spec)
+            self._configured[feature_name] = cfg
+            self._effective[feature_name] = eff
+
+    def _resolve_global_level(self) -> str:
+        raw = self._opts.get(OPT_ACCESS_LEVEL_GLOBAL, ACCESS_READ)
+        if not isinstance(raw, str) or raw not in GLOBAL_ALLOWED_LEVELS:
+            _LOGGER.warning(
+                "Nieprawidłowa wartość opcji '%s'=%r; użyto bezpiecznego poziomu '%s'.",
+                OPT_ACCESS_LEVEL_GLOBAL,
+                raw,
+                ACCESS_READ,
+            )
+            return ACCESS_READ
+        return raw
+
+    def _resolve_feature(self, spec: FeaturePolicySpec) -> tuple[str, str]:
+        raw = self._opts.get(spec.option, ACCESS_GLOBAL)
+        if raw is None or raw == ACCESS_GLOBAL:
+            return ACCESS_GLOBAL, _clamp_level(self._global_level, spec.allowed_levels)
+        if not isinstance(raw, str) or raw not in ACCESS_LEVEL_ORDER:
+            fallback = spec.allowed_levels[0]
+            _LOGGER.warning(
+                "Nieprawidłowa wartość opcji '%s'=%r; użyto bezpiecznego poziomu '%s'.",
+                spec.option,
+                raw,
+                fallback,
+            )
+            return fallback, fallback
+        clamped = _clamp_level(raw, spec.allowed_levels)
+        if clamped != raw:
+            _LOGGER.warning(
+                "Poziom '%s' w opcji '%s' nie jest obsługiwany dla funkcji '%s'; "
+                "ograniczono do '%s' (dozwolone: %s).",
+                raw,
+                spec.option,
+                spec.feature,
+                clamped,
+                ", ".join(spec.allowed_levels),
+            )
+        return raw, clamped
+
+    @property
+    def global_level(self) -> str:
+        return self._global_level
 
     @property
     def read_only_mode(self) -> bool:
-        return bool(self._opts.get(OPT_READ_ONLY_MODE, True))
+        """Derived read-only indicator: True iff every feature has effective level `off` or `read`."""
+        return all(
+            ACCESS_LEVEL_ORDER[lvl] <= ACCESS_LEVEL_ORDER[ACCESS_READ]
+            for lvl in self._effective.values()
+        )
 
     @property
-    def allow_remote_updates(self) -> bool:
-        return bool(self._opts.get(OPT_ALLOW_REMOTE_UPDATES, False))
+    def migrated_in_memory(self) -> bool:
+        return self._migrated_in_memory
 
-    @property
-    def allow_service_calls(self) -> bool:
-        return bool(self._opts.get(OPT_ALLOW_SERVICE_CALLS, False))
+    def configured_level(self, feature: str) -> str:
+        return self._configured[feature]
 
-    @property
-    def allow_cloud_backups(self) -> bool:
-        return bool(self._opts.get(OPT_ALLOW_CLOUD_BACKUPS, False))
+    def effective_level(self, feature: str) -> str:
+        return self._effective[feature]
 
-    @property
-    def allow_custom_sentences(self) -> bool:
-        return bool(self._opts.get(OPT_ALLOW_CUSTOM_SENTENCES, False))
+    def has_level(self, feature: str, required: str) -> bool:
+        eff = self._effective[feature]
+        return ACCESS_LEVEL_ORDER[eff] >= ACCESS_LEVEL_ORDER[required]
 
-    @property
-    def allow_view_logs(self) -> bool:
-        return bool(self._opts.get(OPT_ALLOW_VIEW_LOGS, True))
+    def require_level(self, feature: str, required: str, *, action_label: str = "ta operacja") -> None:
+        spec = FEATURE_SPECS[feature]
+        eff = self._effective[feature]
+        if ACCESS_LEVEL_ORDER[eff] >= ACCESS_LEVEL_ORDER[required]:
+            return
+        eff_pl = ACCESS_LEVEL_LABELS_PL.get(eff, eff)
+        req_pl = ACCESS_LEVEL_LABELS_PL.get(required, required)
+        raise LocalPolicyError(
+            f"Funkcja „{spec.label_pl}” ma poziom „{eff_pl}” (opcja {spec.option}); "
+            f"{action_label} wymaga poziomu „{req_pl}”.",
+            code=ERR_PERMISSION_DENIED_LOCAL,
+            details={
+                "feature": spec.feature,
+                "option": spec.option,
+                "effective": eff,
+                "required": required,
+            },
+        )
+
+    @staticmethod
+    def require_panel_action(allowed_actions: list[str] | None, action: str) -> None:
+        if allowed_actions is not None and action not in allowed_actions:
+            raise LocalPolicyError(f"Brak uprawnienia '{action}'.", code="permission_denied")
+
+    def get_policy_snapshot(self) -> dict[str, Any]:
+        """Return policy introspection payload for the `get_access_policy` RPC."""
+        return {
+            "addon_version": ADDON_VERSION,
+            "global": self._global_level,
+            "features": {
+                name: {
+                    "configured": self._configured[name],
+                    "effective": self._effective[name],
+                    "allowed_levels": list(spec.allowed_levels),
+                }
+                for name, spec in FEATURE_SPECS.items()
+            },
+        }
 
     def assert_allowed(
         self,
@@ -575,129 +839,74 @@ class LocalPolicyEvaluator:
         allowed_actions: list[str] | None = None,
     ) -> None:
         p = params or {}
+
+        # Meta policy introspection RPC (read-only, no HA Core call)
+        if method == "get_access_policy":
+            return
+
+        if method in _ENTITIES_READ_METHODS:
+            self.require_level("entities", ACCESS_READ, action_label="odczyt stanu i konfiguracji")
+            return
+
         if method == "call_service":
             domain = str(p.get("domain") or "")
-            service = str(p.get("service") or "")
-            service_data = p.get("service_data") or {}
-
-            if self.read_only_mode:
-                raise LocalPolicyError(
-                    "Instancja działa w lokalnym trybie tylko do odczytu (read_only_mode=True)."
-                )
-
             if domain == "update":
-                if not self.allow_remote_updates:
-                    raise LocalPolicyError(
-                        "Zdalne aktualizacje są zablokowane lokalnie (allow_remote_updates=False)."
-                    )
-                if allowed_actions is not None and "install_updates" not in allowed_actions:
-                    raise LocalPolicyError("Brak uprawnienia 'install_updates'.", code="permission_denied")
+                self.require_level("updates", ACCESS_READ_ACTION, action_label="instalacja aktualizacji")
+                self.require_panel_action(allowed_actions, "install_updates")
             elif domain == "automation":
-                if not self.allow_service_calls:
-                    raise LocalPolicyError(
-                        "Wywoływanie usług i automatyzacji jest zablokowane lokalnie (allow_service_calls=False)."
-                    )
-                if allowed_actions is not None and "manage_automations" not in allowed_actions:
-                    raise LocalPolicyError("Brak uprawnienia 'manage_automations'.", code="permission_denied")
+                self.require_level("entities", ACCESS_READ_ACTION, action_label="wywołanie usługi automatyzacji")
+                self.require_panel_action(allowed_actions, "manage_automations")
             else:
-                if not self.allow_service_calls:
-                    raise LocalPolicyError(
-                        "Wywoływanie usług HA jest zablokowane lokalnie (allow_service_calls=False)."
-                    )
-                if allowed_actions is not None and "control_entities" not in allowed_actions:
-                    raise LocalPolicyError("Brak uprawnienia 'control_entities'.", code="permission_denied")
+                self.require_level("entities", ACCESS_READ_ACTION, action_label="wywołanie usługi Home Assistant")
+                self.require_panel_action(allowed_actions, "control_entities")
+            return
 
-        elif method == "ignore_repair_issue":
-            if self.read_only_mode or not self.allow_service_calls:
-                raise LocalPolicyError(
-                    "Modyfikacja zgłoszeń Repairs jest zablokowana lokalnie w ustawieniach dodatku HA Panel Agent."
-                )
-            if allowed_actions is not None and "control_entities" not in allowed_actions:
-                raise LocalPolicyError("Brak uprawnienia 'control_entities'.", code="permission_denied")
+        if method == "ignore_repair_issue":
+            self.require_level("entities", ACCESS_READ_ACTION, action_label="modyfikacja zgłoszenia Repairs")
+            self.require_panel_action(allowed_actions, "control_entities")
+            return
 
-        elif method == "create_encrypted_backup":
-            if self.read_only_mode or not self.allow_cloud_backups:
-                raise LocalPolicyError(
-                    "Wysyłanie kopii zapasowych w chmurze jest zablokowane lokalnie (allow_cloud_backups=False)."
-                )
-            if allowed_actions is not None and "create_backup" not in allowed_actions:
-                raise LocalPolicyError("Brak uprawnienia 'create_backup'.", code="permission_denied")
+        if method == "get_supervisor_endpoint":
+            self.require_level("updates", ACCESS_READ, action_label="odczyt danych Supervisor")
+            return
 
-        elif method == "get_error_log":
-            if not self.allow_view_logs:
-                raise LocalPolicyError("Podgląd logów został zablokowany lokalnie.")
-            if allowed_actions is not None and "view_logs" not in allowed_actions:
-                raise LocalPolicyError("Brak uprawnienia 'view_logs'.", code="permission_denied")
+        if method == "create_encrypted_backup":
+            self.require_level("backups", ACCESS_READ_ACTION, action_label="utworzenie i wysyłka kopii zapasowej")
+            self.require_panel_action(allowed_actions, "create_backup")
+            return
 
-        elif method == "ws_command":
+        if method == "get_error_log":
+            self.require_level("logs", ACCESS_READ, action_label="podgląd logów systemowych")
+            self.require_panel_action(allowed_actions, "view_logs")
+            return
+
+        if method == "get_host_metrics":
+            self.require_level("metrics", ACCESS_READ, action_label="odczyt metryk hosta")
+            return
+
+        if method == "ws_command":
             cmd_type = str(p.get("command_type") or "")
             ws_params = p.get("params")
-            read_only_cmds = {
-                "search/related",
-                "config/auth/list",
-                "person/list",
-                "backup/config/info",
-                "backup/agents/info",
-                "config/area_registry/list",
-                "config/entity_registry/list",
-                "config/entity_registry/get",
-                "zone/list",
-                "config/label_registry/list",
-                "homeassistant/expose_entity/list",
-                "assist_pipeline/pipeline/list",
-                "assist_pipeline/pipeline_debug/list",
-                "assist_pipeline/pipeline_debug/get",
-                "stt/engine/list",
-                "tts/engine/list",
-                "conversation/agent/list",
-                "wake_word/info",
-                "trace/list",
-                "trace/get",
-                "lovelace/dashboards/list",
-                "lovelace/config",
-            }
-            write_cmds = {
-                "config/area_registry/create",
-                "config/area_registry/update",
-                "config/area_registry/delete",
-                "config/entity_registry/update",
-                "homeassistant/expose_entity",
-                "config/auth/create",
-                "config/auth/update",
-                "config/auth/delete",
-                "config/auth_provider/homeassistant/create",
-                "config/auth_provider/homeassistant/admin_change_password",
-                "person/create",
-                "person/update",
-                "backup/config/update",
-                "assist_pipeline/pipeline/create",
-                "assist_pipeline/pipeline/update",
-                "assist_pipeline/pipeline/delete",
-                "assist_pipeline/pipeline/set_preferred",
-                "config_entries/update",
-                "config_entries/disable",
-                "lovelace/config/save",
-            }
-            if cmd_type in read_only_cmds:
+            if cmd_type in _WS_READ_COMMANDS_FEATURE:
+                feature = _WS_READ_COMMANDS_FEATURE[cmd_type]
+                self.require_level(feature, ACCESS_READ, action_label=f"odczyt ({cmd_type})")
                 try:
                     validate_ws_command_params(cmd_type, ws_params)
                 except ValueError as exc:
                     raise LocalPolicyError(str(exc)) from exc
                 return
-            if cmd_type not in write_cmds:
-                raise LocalPolicyError(f"Komenda WebSocket '{cmd_type}' nie jest dozwolona przez agenta.")
-            if self.read_only_mode or not self.allow_service_calls:
-                raise LocalPolicyError(
-                    "Operacja zarządzania HA wymaga wyłączenia read_only_mode oraz włączenia allow_service_calls."
-                )
-            if allowed_actions is not None and "control_entities" not in allowed_actions:
-                raise LocalPolicyError("Brak uprawnienia 'control_entities'.", code="permission_denied")
-            try:
-                validate_ws_command_params(cmd_type, ws_params)
-            except ValueError as exc:
-                raise LocalPolicyError(str(exc)) from exc
+            if cmd_type in _WS_WRITE_COMMANDS_FEATURE:
+                feature = _WS_WRITE_COMMANDS_FEATURE[cmd_type]
+                self.require_level(feature, ACCESS_READ_ACTION_EDIT, action_label=f"edycja ({cmd_type})")
+                self.require_panel_action(allowed_actions, "control_entities")
+                try:
+                    validate_ws_command_params(cmd_type, ws_params)
+                except ValueError as exc:
+                    raise LocalPolicyError(str(exc)) from exc
+                return
+            raise LocalPolicyError(f"Komenda WebSocket '{cmd_type}' nie jest dozwolona przez agenta.")
 
-        elif method == "ha_rest":
+        if method == "ha_rest":
             raw_method = p.get("method")
             try:
                 http_method, _clean_path, category = validate_ha_rest_request(
@@ -710,19 +919,16 @@ class LocalPolicyEvaluator:
                 raise LocalPolicyError(str(exc)) from exc
 
             if http_method == "GET":
+                self.require_level("entities", ACCESS_READ, action_label="odczyt konfiguracji HA")
                 return
-            if self.read_only_mode or not self.allow_service_calls:
-                raise LocalPolicyError(
-                    "Operacja konfiguracji HA wymaga wyłączenia read_only_mode oraz włączenia allow_service_calls."
-                )
+            self.require_level("entities", ACCESS_READ_ACTION_EDIT, action_label="edycja konfiguracji HA")
             if category == "yaml":
-                if allowed_actions is not None and "manage_automations" not in allowed_actions:
-                    raise LocalPolicyError("Brak uprawnienia 'manage_automations'.", code="permission_denied")
+                self.require_panel_action(allowed_actions, "manage_automations")
             else:
-                if allowed_actions is not None and "control_entities" not in allowed_actions:
-                    raise LocalPolicyError("Brak uprawnienia 'control_entities'.", code="permission_denied")
+                self.require_panel_action(allowed_actions, "control_entities")
+            return
 
-        elif method == "supervisor_action":
+        if method == "supervisor_action":
             http_method = str(p.get("method") or "GET").upper()
             subpath = str(p.get("subpath") or "").lstrip("/")
             if http_method == "GET":
@@ -731,43 +937,34 @@ class LocalPolicyEvaluator:
                     and not _SUPERVISOR_READ_RE.fullmatch(subpath)
                 ):
                     raise LocalPolicyError(f"Ścieżka Supervisor '{subpath}' nie jest dozwolona przez agenta.")
+                self.require_level("updates", ACCESS_READ, action_label="odczyt informacji Supervisor")
                 return
             if http_method != "POST" or not _SUPERVISOR_WRITE_RE.fullmatch(subpath):
                 raise LocalPolicyError(f"Akcja Supervisor '{http_method} {subpath}' nie jest dozwolona przez agenta.")
-            if self.read_only_mode:
-                raise LocalPolicyError(
-                    "Instancja działa w lokalnym trybie tylko do odczytu (read_only_mode=True)."
-                )
             is_update_or_install = subpath.endswith("/update") or subpath.endswith("/install")
+            is_uninstall = subpath.endswith("/uninstall")
             if is_update_or_install:
-                if not self.allow_remote_updates:
-                    raise LocalPolicyError(
-                        "Instalacja i aktualizacja dodatków wymaga allow_remote_updates=True."
-                    )
-                if allowed_actions is not None and "install_updates" not in allowed_actions:
-                    raise LocalPolicyError("Brak uprawnienia 'install_updates'.", code="permission_denied")
+                self.require_level("updates", ACCESS_READ_ACTION, action_label="instalacja lub aktualizacja dodatku")
+                self.require_panel_action(allowed_actions, "install_updates")
+            elif is_uninstall:
+                self.require_level("entities", ACCESS_READ_ACTION_EDIT, action_label="odinstalowanie dodatku")
+                self.require_panel_action(allowed_actions, "control_entities")
             else:
-                if not self.allow_service_calls:
-                    raise LocalPolicyError(
-                        "Zarządzanie dodatkami Supervisor wymaga allow_service_calls=True."
-                    )
-                if allowed_actions is not None and "control_entities" not in allowed_actions:
-                    raise LocalPolicyError("Brak uprawnienia 'control_entities'.", code="permission_denied")
+                self.require_level("entities", ACCESS_READ_ACTION, action_label="sterowanie dodatkiem Supervisor")
+                self.require_panel_action(allowed_actions, "control_entities")
+            return
 
-        elif method == "fetch_ha_image":
+        if method == "fetch_ha_image":
+            self.require_level("ha_users", ACCESS_READ, action_label="odczyt zdjęcia użytkownika HA")
             try:
                 validate_ha_image_path(p.get("path"))
             except ValueError as exc:
                 raise LocalPolicyError(str(exc)) from exc
             return
 
-        elif method == "upload_ha_image":
-            if self.read_only_mode or not self.allow_service_calls:
-                raise LocalPolicyError(
-                    "Przesyłanie zdjęcia użytkownika HA wymaga wyłączenia read_only_mode oraz włączenia allow_service_calls."
-                )
-            if allowed_actions is not None and "control_entities" not in allowed_actions:
-                raise LocalPolicyError("Brak uprawnienia 'control_entities'.", code="permission_denied")
+        if method == "upload_ha_image":
+            self.require_level("ha_users", ACCESS_READ_ACTION_EDIT, action_label="przesłanie zdjęcia użytkownika HA")
+            self.require_panel_action(allowed_actions, "control_entities")
             try:
                 validate_upload_image_params(
                     filename=p.get("filename"),
@@ -776,23 +973,18 @@ class LocalPolicyEvaluator:
                 )
             except ValueError as exc:
                 raise LocalPolicyError(str(exc)) from exc
-
-        elif method == "get_host_metrics":
-            # Strictly read-only container telemetry; allowed in read_only_mode
             return
 
-        elif method == "ai_models_status":
+        if method == "ai_models_status":
+            self.require_level("ai_models", ACCESS_READ, action_label="odczyt statusu modeli AI")
             if p:
                 raise LocalPolicyError("Komenda 'ai_models_status' nie przyjmuje parametrów.")
             return
 
-        elif method in ("ai_models_apply", "ai_models_remove"):
-            if self.read_only_mode or not self.allow_service_calls:
-                raise LocalPolicyError(
-                    "Podpinanie modeli AI wymaga wyłączenia read_only_mode oraz włączenia allow_service_calls."
-                )
-            if allowed_actions is not None and "control_entities" not in allowed_actions:
-                raise LocalPolicyError("Brak uprawnienia 'control_entities'.", code="permission_denied")
+        if method in ("ai_models_apply", "ai_models_remove"):
+            action_lbl = "podpięcie modelu AI" if method == "ai_models_apply" else "odpięcie modelu AI"
+            self.require_level("ai_models", ACCESS_READ_ACTION_EDIT, action_label=action_lbl)
+            self.require_panel_action(allowed_actions, "control_entities")
             if method == "ai_models_apply":
                 try:
                     validate_apply_params(p)
@@ -802,14 +994,20 @@ class LocalPolicyEvaluator:
                 raise LocalPolicyError("Komenda 'ai_models_remove' nie przyjmuje parametrów.")
             return
 
-        elif method == "read_custom_sentences":
+        if method == "read_custom_sentences":
+            self.require_level("custom_sentences", ACCESS_READ, action_label="odczyt własnych zdań")
             if p:
                 raise LocalPolicyError(
                     "Komenda 'read_custom_sentences' nie przyjmuje żadnych parametrów (ścieżka jest stała)."
                 )
             return
 
-        elif method == "write_custom_sentences":
+        if method == "list_custom_sentences":
+            # Unknown payload fields are intentionally ignored per contract; language is fixed to `pl`.
+            self.require_level("custom_sentences", ACCESS_READ, action_label="odczyt listy własnych zdań")
+            return
+
+        if method == "write_custom_sentences":
             allowed_keys = {"content", "allow_sensitive", "expected_sha256", "remove_file"}
             extra_keys = set(p.keys()) - allowed_keys
             if extra_keys:
@@ -817,16 +1015,8 @@ class LocalPolicyEvaluator:
                     "Komenda 'write_custom_sentences' nie przyjmuje parametru ścieżki ani nieznanych kluczy: "
                     + ", ".join(sorted(extra_keys))
                 )
-            if self.read_only_mode:
-                raise LocalPolicyError(
-                    "Instancja działa w lokalnym trybie tylko do odczytu (read_only_mode=True)."
-                )
-            if not self.allow_custom_sentences:
-                raise LocalPolicyError(
-                    "Zapis własnych zdań custom_sentences jest wyłączony lokalnie w konfiguracji dodatku (allow_custom_sentences=False)."
-                )
-            if allowed_actions is not None and "manage_automations" not in allowed_actions:
-                raise LocalPolicyError("Brak uprawnienia 'manage_automations'.", code="permission_denied")
+            self.require_level("custom_sentences", ACCESS_READ_ACTION_EDIT, action_label="zapis własnych zdań")
+            self.require_panel_action(allowed_actions, "manage_automations")
             raw_content = p.get("content")
             raw_allow_sens = p.get("allow_sensitive", False)
             raw_remove = p.get("remove_file", False)
@@ -847,6 +1037,19 @@ class LocalPolicyEvaluator:
                     validate_custom_sentences_yaml(raw_content, allow_sensitive=raw_allow_sens)
                 except CustomSentencesValidationError as exc:
                     raise LocalPolicyError(exc.message, code=exc.code) from exc
+            return
+
+        # Default closed: any unassigned or unknown RPC action is denied
+        raise LocalPolicyError(
+            f"Akcja RPC '{method}' nie ma przypisanej lokalnej polityki dostępu i została domyślnie zablokowana.",
+            code=ERR_PERMISSION_DENIED_LOCAL,
+            details={
+                "feature": None,
+                "option": None,
+                "effective": None,
+                "required": None,
+            },
+        )
 
 
 _SUPERVISOR_READ_RE = re.compile(r"(store/)?addons/[a-zA-Z0-9._\-]{1,128}/info")

@@ -13,20 +13,30 @@ Dodatek **HA Panel Agent** łączy Twoją instancję Home Assistant OS / Supervi
 
 ## Bezpieczeństwo (Defense in Depth)
 
-- **Domyślny tryb tylko do odczytu (`read_only_mode: true`):** po instalacji nikt z zewnątrz nie może wywoływać usług, zmieniać automatyzacji ani uruchamiać aktualizacji, dopóki sam lokalnie tego nie odblokujesz.
-- **Lokalne przełączniki uprawnień:**
-  - `allow_service_calls` — zezwala na wywoływanie usług HA i sterowanie encjami/automatyzacjami (w tym zmianę udostępnienia encji Asystentowi `homeassistant/expose_entity` przy wyłączonym `read_only_mode`).
-  - `allow_remote_updates` — zezwala na instalowanie aktualizacji (`update.*`).
-  - `allow_cloud_backups` — zezwala na wykonywanie i wysyłanie zaszyfrowanych kopii zapasowych `.enc`.
-  - `allow_custom_sentences` — (domyślnie `false`) zezwala na zapis jednego stałego pliku `custom_sentences/pl/ha_panel.yaml` oraz przeładowanie `conversation.reload` przy wyłączonym `read_only_mode`.
-  - `allow_view_logs` — zezwala na podgląd dziennika błędów HA.
-- **Modele AI z panelu (od 0.3.8):** panel może utworzyć integrację Ollama z agentem rozmowy „HA Panel” (adres `<server_url>/ollama`, klucz per instancja). Wymaga `read_only_mode: false` i `allow_service_calls: true`. Home Assistant musi osiągać `server_url` i ufać jego certyfikatowi (`verify_ssl` dodatku nie dotyczy integracji Ollama). Dodatek usuwa tylko wpisy, które sam utworzył.
+- **Poziomy dostępu (od 0.3.10):** zamiast suwaków binarnych dodatek używa jawnych poziomów dostępu dla każdej funkcji:
+  - `off` (**Wyłączone**) — blokuje nawet odczyt (dostępne dla `access_custom_sentences`, `access_logs`, `access_metrics`).
+  - `read` (**Tylko odczyt**) — panel widzi dane, ale nic nie zmienia (domyślny poziom globalny po instalacji).
+  - `read_action` (**Odczyt i akcja**) — wywołania usług, uruchomienia, przeładowania, instalacje aktualizacji i wykonywanie kopii `.enc`.
+  - `read_action_edit` (**Odczyt, akcja i edycja**) — zapis konfiguracji, plików, tworzenie i usuwanie zasobów.
+  - `global` — funkcja dziedziczy poziom z `access_level_global` (przycięty w dół do swojego maksimum). Jawna wartość ustawiona przy konkretnej funkcji zawsze wygrywa z poziomem globalnym — nic nie jest po cichu unieważniane.
+- **Dostępne opcje funkcji:**
+  - `access_level_global` (domyślnie `read`) — globalny poziom dostępu (`read` / `read_action` / `read_action_edit`).
+  - `access_entities` (`read` / `read_action` / `read_action_edit`) — stany, rejestry, usługi, automatyzacje, obszary, udostępnianie encji Asystentowi (`homeassistant/expose_entity`), pulpity, konfiguracja integracji, sterowanie dodatkami.
+  - `access_custom_sentences` (`off` / `read` / `read_action_edit`) — odczyt plików `custom_sentences/pl/**/*.yaml` (`list_custom_sentences`, `read_custom_sentences`) oraz zapis stałego pliku `custom_sentences/pl/ha_panel.yaml` (`write_custom_sentences` + `conversation.reload`).
+  - `access_updates` (`read` / `read_action`) — podgląd i instalacja aktualizacji HA oraz dodatków Supervisor.
+  - `access_backups` (`read` / `read_action`) — podgląd konfiguracji kopii oraz tworzenie i wysyłka zaszyfrowanych kopii `.enc`.
+  - `access_ai_models` (`read` / `read_action_edit`) — status oraz podpinanie/odpinanie modelu językowego HA Panel (integracja Ollama, adres `<server_url>/ollama`, usuwanie tylko wpisów utworzonych przez dodatek; HA musi osiągać `server_url` i ufać jego certyfikatowi).
+  - `access_logs` (`off` / `read`) — podgląd końcówki dziennika błędów HA (`home-assistant.log`).
+  - `access_metrics` (`off` / `read`) — odczyt metryk sprzętowych hosta z `/sys` i `/proc` bez podnoszenia uprawnień kontenera.
+  - `access_ha_users` (`read` / `read_action_edit`) — lista użytkowników, osób i zdjęć profilowych oraz ich edycja/tworzenie/usuwanie.
+- **Automatyczna migracja z wersji <= 0.3.9:** przy pierwszym starcie 0.3.10 dawne przełączniki (`read_only_mode`, `allow_*`, `collect_host_metrics`) są automatycznie mapowane na nowe poziomy bez podnoszenia uprawnień i zapisywane przez Supervisor API (`/addons/self/options`). Jeśli zapis nie jest możliwy, dodatek stosuje bezpieczne mapowanie w pamięci i zapisuje ostrzeżenie w logach.
+- **Domyślnie zamknięta polityka i podwójna bramka:** każda akcja RPC musi mieć przypisaną funkcję i wymagany poziom w `LocalPolicyEvaluator` (akcje nieprzypisane są domyślnie blokowane) oraz jednocześnie spełniać uprawnienia RBAC użytkownika po stronie panelu (`allowed_actions`). Panel może odczytać bieżące poziomy komendą `get_access_policy`.
 - **Mapowanie katalogu konfiguracji (`homeassistant_config`, od 0.3.7):**
-  - Aby zapisywać plik `custom_sentences/pl/ha_panel.yaml`, dodatek deklaruje w `config.yaml` mapowanie `homeassistant_config` (`read_only: false`, montowane w kontenerze w `/homeassistant`).
+  - Aby czytać i zapisywać własne zdania Asystenta, dodatek deklaruje w `config.yaml` mapowanie `homeassistant_config` (`read_only: false`, montowane w kontenerze w `/homeassistant`).
   - **Jawna informacja o zakresie dostępu:** to mapowanie daje kontenerowi dodatku techniczny dostęp do całego katalogu konfiguracji Home Assistanta (w tym również do `secrets.yaml` i innych plików YAML).
-  - Kod dodatku realizuje jednak wyłącznie dwie dedykowane metody (`read_custom_sentences`, `write_custom_sentences`) bez parametru ścieżki, działające na **jednym stałym pliku** `/homeassistant/custom_sentences/pl/ha_panel.yaml` — z blokadą symlinków w każdym segmencie ścieżki, limitem rozmiaru 64 KiB, bezpiecznym parserem YAML, ścisłą walidacją schematu i białą listą wbudowanych intencji HA, kopią `.bak` przed zapisem oraz zapisem atomowym. Kod dodatku nigdy nie czyta ani nie modyfikuje `secrets.yaml` ani żadnych plików użytkownika.
-- **Tylko do odczytu dla Asystenta głosowego (od 0.3.6):**
-  - Komendy odczytu `homeassistant/expose_entity/list`, `config/entity_registry/get`, `assist_pipeline/pipeline_debug/list` oraz `assist_pipeline/pipeline_debug/get` są dozwolone także w `read_only_mode: true` ze ścisłą walidacją parametrów.
+  - Kod dodatku realizuje jednak wyłącznie trzy dedykowane metody bez parametru ścieżki:
+    - `list_custom_sentences` (od 0.3.10, tylko odczyt): rekurencyjnie odczytuje surowe pliki UTF-8 `custom_sentences/pl/**/*.yaml` z odmową symlinków i wyjść poza katalog oraz limitami (50 plików / 256 KB na plik / 1 MB łącznie), bez parsowania i bez jakiegokolwiek zapisu.
+    - `read_custom_sentences` i `write_custom_sentences`: działają wyłącznie na **jednym stałym pliku** `/homeassistant/custom_sentences/pl/ha_panel.yaml` — z blokadą symlinków w każdym segmencie ścieżki, limitem rozmiaru 64 KiB, bezpiecznym parserem YAML, ścisłą walidacją schematu i białą listą wbudowanych intencji HA, kopią `.bak` przed zapisem oraz zapisem atomowym. Kod dodatku nigdy nie czyta ani nie modyfikuje `secrets.yaml` ani żadnych plików poza `custom_sentences/pl/`.
 - **Szyfrowanie kopii zapasowych po stronie klienta (`backup_encryption_key`):**
   - Hasło o długości min. 8 znaków pozostaje wyłącznie w Twoim Home Assistancie.
   - Kopie zapasowe są szyfrowane lokalnie algorytmem **AES-256-GCM** przed wysłaniem do HA Panel.

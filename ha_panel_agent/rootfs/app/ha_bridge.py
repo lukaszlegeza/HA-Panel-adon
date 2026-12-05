@@ -309,6 +309,40 @@ class HomeAssistantBridge:
             _LOGGER.warning("Błąd Supervisor API dla '%s': %s", clean, exc)
             return {"data": None, "reason": "unavailable"}
 
+    async def update_self_options(
+        self,
+        session: aiohttp.ClientSession,
+        options: dict[str, Any],
+    ) -> bool:
+        """Persist migrated add-on options via Supervisor API (`POST /addons/self/options`)."""
+        if not self._token:
+            _LOGGER.warning("Nie można zapisać zmigrowanej konfiguracji dodatku: brak SUPERVISOR_TOKEN.")
+            return False
+        url = f"{self._supervisor_url}/addons/self/options"
+        try:
+            async with session.post(
+                url,
+                headers=self._headers(),
+                json={"options": options},
+                timeout=aiohttp.ClientTimeout(total=15.0),
+                allow_redirects=False,
+            ) as resp:
+                if resp.status >= 400:
+                    body = await resp.text()
+                    _LOGGER.warning(
+                        "Supervisor API POST /addons/self/options zwrócił HTTP %s: %s",
+                        resp.status,
+                        body[:300],
+                    )
+                    return False
+                return True
+        except (aiohttp.ClientError, TimeoutError) as exc:
+            _LOGGER.warning("Błąd zapisu opcji dodatku przez Supervisor API: %s", exc)
+            return False
+        except Exception as exc:
+            _LOGGER.warning("Nieoczekiwany błąd zapisu opcji dodatku przez Supervisor API: %s", exc)
+            return False
+
     async def get_registries(
         self,
         session: aiohttp.ClientSession,

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.10
+- **Poziomy dostępu zamiast przełączników binarnych:** zastąpiono `read_only_mode`, `allow_*` oraz `collect_host_metrics` czytelną konfiguracją poziomów dostępu: globalnym `access_level_global` (domyślnie `read`) oraz opcjami per funkcja (`access_entities`, `access_custom_sentences`, `access_updates`, `access_backups`, `access_ai_models`, `access_logs`, `access_metrics`, `access_ha_users`, domyślnie `global`). Jawna wartość przy funkcji zawsze wygrywa z poziomem globalnym, bez po cichu unieważnianych suwaków.
+- **Automatyczna migracja opcji z wersji <= 0.3.9:** przy pierwszym starcie 0.3.10 dodatek mapuje stare przełączniki na nowe poziomy bez podnoszenia uprawnień ponad dawny skutek i zapisuje wynik przez Supervisor API (`/addons/self/options`); jeśli zapis nie jest możliwy, stosuje bezpieczne mapowanie w pamięci i loguje ostrzeżenie.
+- **Jednolita, domyślnie zamknięta polityka (`LocalPolicyEvaluator`) i nowe RPC `get_access_policy`:** każda akcja RPC ma przypisaną funkcję i wymagany poziom (nieprzypisane akcje są domyślnie blokowane). Odmowa zwraca kod `permission_denied_by_local_policy`, komunikat po polsku z nazwą opcji i wymaganym poziomem oraz strukturę `error.details` (`feature`, `option`, `effective`, `required`).
+- **Nowe RPC `list_custom_sentences` (tylko odczyt):** rekurencyjny odczyt surowych plików UTF-8 z `custom_sentences/pl/**/*.yaml` (stały język `pl`, bez parametru ścieżki, odmowa symlinków i wyjść poza katalog, tylko zwykłe pliki, limity 50 plików / 256 KB na plik / 1 MB łącznie, posortowane ścieżki, oznaczenie `managed_by_panel` wyłącznie dla `custom_sentences/pl/ha_panel.yaml`). Wymaga poziomu co najmniej `read` w `access_custom_sentences` (`off` blokuje również odczyt).
+
 ## 0.3.9
 - Poprawka: „Podepnij” odrzucało prawdziwy klucz instancji (`hpo_<prefiks>.<sekret>`, zawiera kropkę).
 

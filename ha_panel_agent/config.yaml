@@ -1,5 +1,5 @@
 name: "HA Panel Agent"
-version: "0.3.9"
+version: "0.3.10"
 slug: "ha_panel_agent"
 description: "Bezpieczny agent tunelu WSS (Defense in Depth) łączący Home Assistant z platformą HA Panel bez otwierania portów."
 url: "https://github.com/lukaszlegeza/HA-Panel-adon/tree/main/ha_panel_agent"
@@ -19,25 +19,29 @@ options:
   server_url: ""
   pairing_code: ""
   verify_ssl: true
-  read_only_mode: true
-  allow_service_calls: false
-  allow_remote_updates: false
-  allow_cloud_backups: false
-  allow_custom_sentences: false
-  allow_view_logs: true
-  collect_host_metrics: true
+  access_level_global: "read"
+  access_entities: "global"
+  access_custom_sentences: "global"
+  access_updates: "global"
+  access_backups: "global"
+  access_ai_models: "global"
+  access_logs: "global"
+  access_metrics: "global"
+  access_ha_users: "global"
   backup_encryption_key: ""
   log_level: "info"
 schema:
   server_url: "url?"
   pairing_code: "str?"
   verify_ssl: "bool"
-  read_only_mode: "bool"
-  allow_service_calls: "bool"
-  allow_remote_updates: "bool"
-  allow_cloud_backups: "bool"
-  allow_custom_sentences: "bool"
-  allow_view_logs: "bool"
-  collect_host_metrics: "bool"
+  access_level_global: "list(read|read_action|read_action_edit)"
+  access_entities: "list(global|read|read_action|read_action_edit)"
+  access_custom_sentences: "list(global|off|read|read_action_edit)"
+  access_updates: "list(global|read|read_action)"
+  access_backups: "list(global|read|read_action)"
+  access_ai_models: "list(global|read|read_action_edit)"
+  access_logs: "list(global|off|read)"
+  access_metrics: "list(global|off|read)"
+  access_ha_users: "list(global|read|read_action_edit)"
   backup_encryption_key: "password?"
   log_level: "list(debug|info|warning|error)"
