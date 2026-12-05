@@ -20,6 +20,9 @@ configuration:
   allow_cloud_backups:
     name: "Allow Encrypted Cloud Backups"
     description: "Requires Read-Only Mode to be disabled and a local backup encryption key (min. 8 chars)."
+  allow_custom_sentences:
+    name: "Allow Writing Assistant Custom Sentences"
+    description: "Off by default. Requires Read-Only Mode to be disabled. Writes only the single fixed file custom_sentences/pl/ha_panel.yaml with strict YAML schema validation, .bak backup, and conversation.reload (homeassistant_config mounts HA's config directory into the container, but the add-on code touches only this one file)."
   allow_view_logs:
     name: "Allow Viewing System Logs"
     description: "Allows remote reading of the Home Assistant error log tail."

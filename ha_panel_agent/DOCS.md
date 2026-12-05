@@ -18,7 +18,12 @@ Dodatek **HA Panel Agent** łączy Twoją instancję Home Assistant OS / Supervi
   - `allow_service_calls` — zezwala na wywoływanie usług HA i sterowanie encjami/automatyzacjami (w tym zmianę udostępnienia encji Asystentowi `homeassistant/expose_entity` przy wyłączonym `read_only_mode`).
   - `allow_remote_updates` — zezwala na instalowanie aktualizacji (`update.*`).
   - `allow_cloud_backups` — zezwala na wykonywanie i wysyłanie zaszyfrowanych kopii zapasowych `.enc`.
+  - `allow_custom_sentences` — (domyślnie `false`) zezwala na zapis jednego stałego pliku `custom_sentences/pl/ha_panel.yaml` oraz przeładowanie `conversation.reload` przy wyłączonym `read_only_mode`.
   - `allow_view_logs` — zezwala na podgląd dziennika błędów HA.
+- **Mapowanie katalogu konfiguracji (`homeassistant_config`, od 0.3.7):**
+  - Aby zapisywać plik `custom_sentences/pl/ha_panel.yaml`, dodatek deklaruje w `config.yaml` mapowanie `homeassistant_config` (`read_only: false`, montowane w kontenerze w `/homeassistant`).
+  - **Jawna informacja o zakresie dostępu:** to mapowanie daje kontenerowi dodatku techniczny dostęp do całego katalogu konfiguracji Home Assistanta (w tym również do `secrets.yaml` i innych plików YAML).
+  - Kod dodatku realizuje jednak wyłącznie dwie dedykowane metody (`read_custom_sentences`, `write_custom_sentences`) bez parametru ścieżki, działające na **jednym stałym pliku** `/homeassistant/custom_sentences/pl/ha_panel.yaml` — z blokadą symlinków w każdym segmencie ścieżki, limitem rozmiaru 64 KiB, bezpiecznym parserem YAML, ścisłą walidacją schematu i białą listą wbudowanych intencji HA, kopią `.bak` przed zapisem oraz zapisem atomowym. Kod dodatku nigdy nie czyta ani nie modyfikuje `secrets.yaml` ani żadnych plików użytkownika.
 - **Tylko do odczytu dla Asystenta głosowego (od 0.3.6):**
   - Komendy odczytu `homeassistant/expose_entity/list`, `config/entity_registry/get`, `assist_pipeline/pipeline_debug/list` oraz `assist_pipeline/pipeline_debug/get` są dozwolone także w `read_only_mode: true` ze ścisłą walidacją parametrów.
 - **Szyfrowanie kopii zapasowych po stronie klienta (`backup_encryption_key`):**

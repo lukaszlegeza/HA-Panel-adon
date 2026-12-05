@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.7
+- Dodano mapowanie `map: homeassistant_config (read_only: false)` (montowane w `/homeassistant`) oraz nową opcję konfiguracji `allow_custom_sentences` (domyślnie `false`).
+- Dodano dwie dedykowane komendy RPC bez parametru ścieżki (`read_custom_sentences`, `write_custom_sentences`) operujące wyłącznie na stałym pliku `/homeassistant/custom_sentences/pl/ha_panel.yaml`: odmowa dowiązań symbolicznych (symlink) na każdym segmencie ścieżki, limit rozmiaru 64 KiB, bezpieczny parser YAML z odrzucaniem duplikatów kluczy i ścisłą walidacją schematu (tylko dozwolone klucze, biała lista wbudowanych intencji HA bez nieznanych intencji wymagających `intent_script`, wymóg `allow_sensitive: true` dla zamków/alarmów/drzwi/bram/otwierania osłon), kopia `.bak` przed zapisem, zapis atomowy (`fsync` + `os.replace`) oraz przeładowanie `conversation.reload`.
+- Zapis wymaga `read_only_mode: false`, `allow_custom_sentences: true` oraz uprawnienia `manage_automations`; dodatek nigdy nie czyta ani nie modyfikuje `secrets.yaml` ani plików użytkownika.
+
 ## 0.3.6
 - Rozszerzono białą listę komend WebSocket tylko do odczytu o obsługę podglądu udostępnionych encji Asystenta, aliasów z rejestru encji oraz diagnostyki przebiegów Assist Pipeline: `homeassistant/expose_entity/list`, `config/entity_registry/get`, `assist_pipeline/pipeline_debug/list`, `assist_pipeline/pipeline_debug/get` (z rygorystyczną walidacją parametrów).
 - Dodano komendę zapisu `homeassistant/expose_entity` do białej listy zapisu (wymaga `read_only_mode: false`, `allow_service_calls: true` oraz uprawnienia `control_entities`) ze ścisłą walidacją listy asystentów (`conversation`, `cloud.alexa`, `cloud.google_assistant`), formatu `entity_ids` (limit 100) oraz logicznego typu `should_expose`.

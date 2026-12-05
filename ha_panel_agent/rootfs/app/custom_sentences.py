@@ -1,0 +1,779 @@
+"""Strict, fixed-path reader/writer for Home Assistant `custom_sentences/pl/ha_panel.yaml`.
+
+Security invariants:
+- NO path parameter is ever accepted from callers: the target file is strictly fixed to
+  `<ha_config_dir>/custom_sentences/pl/ha_panel.yaml`.
+- Never reads, lists, or touches `secrets.yaml`, user `custom_sentences` files, or any other file.
+- Refuses symlinks (and directory escapes) in EVERY path component, including the backup file.
+- Enforces a strict UTF-8 byte size limit (64 KiB) on both read and write.
+- Safe YAML parsing (`SafeLoader` with duplicate-key rejection) + strict schema validation:
+  only allowed keys, verified HA built-in intent names (never unknown intents needing
+  `intent_script`), no Jinja templates, and explicit `allow_sensitive=True` required for
+  lock/alarm/door/gate/garage/cover-opening sentences.
+- Creates a backup (`ha_panel.yaml.bak`) before overwriting/removing an existing file, and writes
+  atomically via temporary file + `fsync` + `os.replace`.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import re
+import secrets
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+from .const import CUSTOM_SENTENCES_REL_PARTS, DEFAULT_HA_CONFIG_DIR
+
+MAX_CUSTOM_SENTENCES_BYTES = 64 * 1024  # 64 KiB
+MAX_INTENTS = 50
+MAX_DATA_BLOCKS_PER_INTENT = 50
+MAX_SENTENCES_PER_BLOCK = 50
+MAX_SENTENCE_LEN = 160
+MAX_SLOTS_PER_BLOCK = 10
+MAX_LISTS = 20
+MAX_LIST_VALUES = 50
+
+# Verified Home Assistant built-in intents handled natively by HA Core without `intent_script`.
+# Excludes lock/alarm/deprecated cover-open dedicated intents and rejects unknown custom intents.
+SAFE_CUSTOM_SENTENCE_INTENTS: frozenset[str] = frozenset(
+    {
+        "HassTurnOn",
+        "HassTurnOff",
+        "HassLightSet",
+        "HassSetPosition",
+        "HassClimateSetTemperature",
+        "HassClimateGetTemperature",
+        "HassGetState",
+        "HassMediaPause",
+        "HassMediaUnpause",
+        "HassMediaNext",
+        "HassMediaPrevious",
+        "HassSetVolume",
+        "HassVacuumStart",
+        "HassVacuumReturnToBase",
+        "HassListAddItem",
+        "HassStartTimer",
+        "HassCancelTimer",
+        "HassNevermind",
+    }
+)
+
+ALLOWED_TOP_LEVEL_KEYS: frozenset[str] = frozenset({"language", "intents", "lists"})
+ALLOWED_DATA_ITEM_KEYS: frozenset[str] = frozenset({"sentences", "slots", "requires_context", "lists"})
+ALLOWED_CONTEXT_KEYS: frozenset[str] = frozenset({"domain", "area", "floor", "device_class"})
+ALLOWED_LIST_KEYS: frozenset[str] = frozenset({"values", "range"})
+
+SENSITIVE_DOMAINS: frozenset[str] = frozenset({"lock", "alarm_control_panel"})
+COVER_OPENING_INTENTS: frozenset[str] = frozenset({"HassTurnOn", "HassSetPosition"})
+COVER_OPENING_DOMAINS: frozenset[str] = frozenset({"cover", "valve"})
+SENSITIVE_DEVICE_CLASSES: frozenset[str] = frozenset(
+    {"door", "garage", "garage_door", "gate", "lock", "opening", "safety", "tamper"}
+)
+COVER_DEVICE_CLASSES: frozenset[str] = frozenset(
+    {"blind", "curtain", "damper", "door", "garage", "garage_door", "gate", "shade", "shutter", "window", "opening"}
+)
+
+_IDENTIFIER_RE = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+_TEMPLATE_MARKERS = ("{{", "}}", "{%", "%}", "{#", "#}")
+
+_SENSITIVE_KEYWORDS_RE = re.compile(
+    r"(?:^|[\s._/()\[\]|-])("
+    r"lock|locks|unlock|zamek|zamka|zamki|zamkiem|rygiel|elektrozaczep|"
+    r"alarm|alarmu|alarmy|syrena|siren|"
+    r"gate|gates|brama|bramy|bramę|brame|bramka|bramkę|bramke|furtka|furtkę|furtke|"
+    r"garage|garaż|garaz|garażu|garazu|garażowa|garazowa|"
+    r"door|doors|drzwi|wejście|wejscie|wejściowe|wejsciowe|domofon|wideodomofon"
+    r")(?:$|[\s._/()\[\]|-])",
+    re.IGNORECASE,
+)
+
+_COVER_KEYWORDS_RE = re.compile(
+    r"(?:^|[\s._/()\[\]|-])("
+    r"cover|covers|shutter|shutters|blind|blinds|curtain|curtains|window|windows|"
+    r"roleta|rolety|roletę|rolete|rolet|żaluzja|żaluzje|żaluzję|zaluzja|zaluzje|zaluzje|"
+    r"markiza|markizy|markizę|okno|okna|okien|zasłona|zasłony|zaslona|zaslony"
+    r")(?:$|[\s._/()\[\]|-])",
+    re.IGNORECASE,
+)
+
+
+class CustomSentencesError(Exception):
+    """Base error for fixed-path `custom_sentences/pl/ha_panel.yaml` operations."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+class CustomSentencesValidationError(CustomSentencesError):
+    """Raised when YAML syntax, schema, size, or sensitive policy validation fails."""
+
+    def __init__(self, message: str, *, code: str = "invalid_custom_sentences") -> None:
+        super().__init__(code, message)
+
+
+class CustomSentencesSecurityError(CustomSentencesError):
+    """Raised when a symlink or path escape is detected on the fixed path."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__("custom_sentences_security_error", message)
+
+
+class CustomSentencesConflictError(CustomSentencesError):
+    """Raised when `expected_sha256` does not match the current on-disk file."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__("custom_sentences_conflict", message)
+
+
+class _UniqueKeySafeLoader(yaml.SafeLoader):
+    """YAML SafeLoader that rejects duplicate mapping keys."""
+
+
+def _construct_unique_mapping(
+    loader: yaml.SafeLoader,
+    node: yaml.MappingNode,
+    deep: bool = False,
+) -> dict[Any, Any]:
+    mapping: dict[Any, Any] = {}
+    for key_node, value_node in node.value:
+        key = loader.construct_object(key_node, deep=deep)
+        if not isinstance(key, (str, int, float, bool)) or key in mapping:
+            raise yaml.constructor.ConstructorError(
+                "while constructing a mapping",
+                node.start_mark,
+                f"duplicate or non-scalar YAML key: {key!r}",
+                key_node.start_mark,
+            )
+        mapping[key] = loader.construct_object(value_node, deep=deep)
+    return mapping
+
+
+_UniqueKeySafeLoader.add_constructor(
+    yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG,
+    _construct_unique_mapping,
+)
+
+
+def _has_control_chars(value: str) -> bool:
+    return any(ord(ch) < 32 or ord(ch) == 127 for ch in value)
+
+
+def _contains_template_markers(value: str) -> bool:
+    return any(marker in value for marker in _TEMPLATE_MARKERS)
+
+
+def _is_simple_scalar(value: Any) -> bool:
+    if isinstance(value, bool):
+        return True
+    if isinstance(value, (int, float)):
+        return True
+    if isinstance(value, str):
+        return len(value) <= 120 and not _has_control_chars(value) and not _contains_template_markers(value)
+    return False
+
+
+def _is_simple_scalar_or_list(value: Any) -> bool:
+    if _is_simple_scalar(value):
+        return True
+    if isinstance(value, list) and 1 <= len(value) <= 20:
+        return all(_is_simple_scalar(item) for item in value)
+    return False
+
+
+def _validate_lists_dict(raw_lists: Any, *, label: str) -> dict[str, Any]:
+    if not isinstance(raw_lists, dict):
+        raise CustomSentencesValidationError(f"Sekcja '{label}' musi być słownikiem.")
+    if len(raw_lists) > MAX_LISTS:
+        raise CustomSentencesValidationError(f"Sekcja '{label}' przekracza limit {MAX_LISTS} list.")
+    clean_lists: dict[str, Any] = {}
+    for list_name, list_def in raw_lists.items():
+        if not isinstance(list_name, str) or not _IDENTIFIER_RE.fullmatch(list_name):
+            raise CustomSentencesValidationError(f"Nieprawidłowa nazwa listy '{list_name}' w '{label}'.")
+        if not isinstance(list_def, dict) or not list_def:
+            raise CustomSentencesValidationError(f"Definicja listy '{list_name}' musi być niepustym słownikiem.")
+        extra_keys = set(list_def.keys()) - ALLOWED_LIST_KEYS
+        if extra_keys:
+            raise CustomSentencesValidationError(
+                f"Lista '{list_name}' zawiera niedozwolone klucze: {', '.join(sorted(extra_keys))}."
+            )
+        if ("values" in list_def) == ("range" in list_def):
+            raise CustomSentencesValidationError(
+                f"Lista '{list_name}' musi definiować dokładnie jeden z kluczy: 'values' albo 'range'."
+            )
+        if "values" in list_def:
+            vals = list_def["values"]
+            if not isinstance(vals, list) or not vals or len(vals) > MAX_LIST_VALUES:
+                raise CustomSentencesValidationError(
+                    f"Lista '{list_name}.values' musi zawierać od 1 do {MAX_LIST_VALUES} elementów."
+                )
+            clean_vals: list[Any] = []
+            for item in vals:
+                if isinstance(item, str):
+                    s = item.strip()
+                    if not s or len(s) > 120 or _has_control_chars(s) or _contains_template_markers(s):
+                        raise CustomSentencesValidationError(f"Nieprawidłowa wartość tekstowa w liście '{list_name}'.")
+                    clean_vals.append(s)
+                elif isinstance(item, dict):
+                    if set(item.keys()) != {"in", "out"}:
+                        raise CustomSentencesValidationError(
+                            f"Element słownikowy w '{list_name}.values' może zawierać wyłącznie klucze 'in' oraz 'out'."
+                        )
+                    in_val = item["in"]
+                    out_val = item["out"]
+                    if not isinstance(in_val, str) or not in_val.strip() or len(in_val) > 120:
+                        raise CustomSentencesValidationError(f"Nieprawidłowa wartość 'in' w liście '{list_name}'.")
+                    if _has_control_chars(in_val) or _contains_template_markers(in_val):
+                        raise CustomSentencesValidationError(f"Niedozwolone znaki w '{list_name}.values[].in'.")
+                    if not _is_simple_scalar(out_val):
+                        raise CustomSentencesValidationError(f"Nieprawidłowa wartość 'out' w liście '{list_name}'.")
+                    clean_vals.append({"in": in_val.strip(), "out": out_val})
+                else:
+                    raise CustomSentencesValidationError(f"Nieobsługiwany typ elementu w '{list_name}.values'.")
+            clean_lists[list_name] = {"values": clean_vals}
+        else:
+            rng = list_def["range"]
+            if not isinstance(rng, dict):
+                raise CustomSentencesValidationError(f"Sekcja '{list_name}.range' musi być słownikiem.")
+            allowed_rng_keys = {"from", "to", "step"}
+            if not {"from", "to"}.issubset(rng.keys()) or (set(rng.keys()) - allowed_rng_keys):
+                raise CustomSentencesValidationError(
+                    f"Sekcja '{list_name}.range' wymaga kluczy 'from' i 'to' (opcjonalnie 'step')."
+                )
+            for rk in ("from", "to", "step"):
+                if rk in rng and (isinstance(rng[rk], bool) or not isinstance(rng[rk], (int, float))):
+                    raise CustomSentencesValidationError(f"Parametr '{list_name}.range.{rk}' musi być liczbą.")
+            clean_lists[list_name] = {"range": dict(rng)}
+    return clean_lists
+
+
+def _iter_strings(val: Any) -> list[str]:
+    if isinstance(val, str):
+        return [val]
+    if isinstance(val, list):
+        out: list[str] = []
+        for item in val:
+            out.extend(_iter_strings(item))
+        return out
+    if isinstance(val, dict):
+        out = []
+        for k, v in val.items():
+            if isinstance(k, str):
+                out.append(k)
+            out.extend(_iter_strings(v))
+        return out
+    return []
+
+
+def detect_sensitive_custom_sentences(parsed: dict[str, Any]) -> tuple[bool, str | None]:
+    """Detect whether validated custom_sentences YAML touches lock/alarm/door/gate/garage/cover-opening."""
+    reasons: list[str] = []
+
+    intents = parsed.get("intents") if isinstance(parsed.get("intents"), dict) else {}
+    for intent_name, intent_body in intents.items():
+        if not isinstance(intent_body, dict):
+            continue
+        for block in intent_body.get("data") or []:
+            if not isinstance(block, dict):
+                continue
+            slots = block.get("slots") if isinstance(block.get("slots"), dict) else {}
+            req_ctx = block.get("requires_context") if isinstance(block.get("requires_context"), dict) else {}
+
+            domains: set[str] = set()
+            for src in (slots.get("domain"), req_ctx.get("domain")):
+                for s in _iter_strings(src):
+                    domains.add(s.strip().lower())
+
+            dclasses: set[str] = set()
+            for src in (slots.get("device_class"), req_ctx.get("device_class")):
+                for s in _iter_strings(src):
+                    dclasses.add(s.strip().lower())
+
+            if domains & SENSITIVE_DOMAINS:
+                reasons.append("zamek / alarm")
+            if dclasses & SENSITIVE_DEVICE_CLASSES:
+                reasons.append("drzwi / brama / garaż")
+            if intent_name in COVER_OPENING_INTENTS:
+                if domains & COVER_OPENING_DOMAINS or dclasses & COVER_DEVICE_CLASSES:
+                    reasons.append("otwieranie osłon / rolet / zaworów")
+
+            texts = [
+                *_iter_strings(block.get("sentences")),
+                *_iter_strings(slots),
+                *_iter_strings(block.get("lists")),
+            ]
+            for txt in texts:
+                if _SENSITIVE_KEYWORDS_RE.search(txt):
+                    reasons.append("dostęp / bezpieczeństwo")
+                    break
+            if intent_name in COVER_OPENING_INTENTS:
+                for txt in texts:
+                    if _COVER_KEYWORDS_RE.search(txt):
+                        reasons.append("otwieranie osłon / rolet")
+                        break
+
+    for txt in _iter_strings(parsed.get("lists")):
+        if _SENSITIVE_KEYWORDS_RE.search(txt):
+            reasons.append("dostęp / bezpieczeństwo")
+            break
+
+    if not reasons:
+        return False, None
+    uniq = list(dict.fromkeys(reasons))
+    return (
+        True,
+        "Zdania custom_sentences dotyczą obszaru wrażliwego "
+        f"({', '.join(uniq)} — zamek, alarm, brama, garaż, drzwi lub otwieranie osłon) "
+        "i wymagają jawnego potwierdzenia bezpieczeństwa (allow_sensitive=true).",
+    )
+
+
+def validate_custom_sentences_yaml(
+    content: Any,
+    *,
+    allow_sensitive: bool = False,
+) -> dict[str, Any]:
+    """Safely parse and strictly validate `custom_sentences/pl/ha_panel.yaml` content."""
+    if not isinstance(content, str):
+        raise CustomSentencesValidationError("Zawartość pliku custom_sentences musi być tekstem YAML.")
+    if "\x00" in content:
+        raise CustomSentencesValidationError("Plik custom_sentences zawiera niedozwolony znak NUL.")
+    raw_bytes = content.encode("utf-8")
+    if not raw_bytes.strip():
+        raise CustomSentencesValidationError("Plik custom_sentences nie może być pusty.")
+    if len(raw_bytes) > MAX_CUSTOM_SENTENCES_BYTES:
+        raise CustomSentencesValidationError(
+            f"Plik custom_sentences przekracza maksymalny rozmiar {MAX_CUSTOM_SENTENCES_BYTES} bajtów."
+        )
+    if _contains_template_markers(content):
+        raise CustomSentencesValidationError(
+            "Plik custom_sentences zawiera niedozwoloną składnię szablonów Jinja."
+        )
+
+    try:
+        parsed = yaml.load(content, Loader=_UniqueKeySafeLoader)
+    except yaml.YAMLError as exc:
+        raise CustomSentencesValidationError(f"Nieprawidłowa składnia YAML: {exc}") from exc
+
+    if not isinstance(parsed, dict):
+        raise CustomSentencesValidationError("Plik custom_sentences musi mieć strukturę słownika YAML.")
+
+    extra_top = set(parsed.keys()) - ALLOWED_TOP_LEVEL_KEYS
+    if extra_top:
+        raise CustomSentencesValidationError(
+            f"Plik custom_sentences zawiera niedozwolone klucze główne: {', '.join(sorted(extra_top))}."
+        )
+
+    lang = parsed.get("language")
+    if not isinstance(lang, str) or lang.strip().lower() != "pl":
+        raise CustomSentencesValidationError(
+            "Plik custom_sentences/pl/ha_panel.yaml wymaga pola language: 'pl'."
+        )
+
+    intents_raw = parsed.get("intents")
+    if not isinstance(intents_raw, dict):
+        raise CustomSentencesValidationError("Sekcja 'intents' musi być słownikiem.")
+    if len(intents_raw) > MAX_INTENTS:
+        raise CustomSentencesValidationError(f"Sekcja 'intents' przekracza limit {MAX_INTENTS} intencji.")
+
+    clean_intents: dict[str, Any] = {}
+    for intent_name, intent_body in intents_raw.items():
+        if not isinstance(intent_name, str) or intent_name not in SAFE_CUSTOM_SENTENCE_INTENTS:
+            raise CustomSentencesValidationError(
+                f"Intencja '{intent_name}' nie znajduje się na białej liście wbudowanych bezpiecznych intencji HA "
+                "(nowe intencje wymagają konfiguracji intent_script w configuration.yaml)."
+            )
+        if not isinstance(intent_body, dict) or set(intent_body.keys()) != {"data"}:
+            raise CustomSentencesValidationError(
+                f"Intencja '{intent_name}' musi być słownikiem zawierającym wyłącznie klucz 'data'."
+            )
+        data_list = intent_body.get("data")
+        if not isinstance(data_list, list) or not data_list or len(data_list) > MAX_DATA_BLOCKS_PER_INTENT:
+            raise CustomSentencesValidationError(
+                f"Sekcja '{intent_name}.data' musi być niepustą listą (maks. {MAX_DATA_BLOCKS_PER_INTENT} bloków)."
+            )
+
+        clean_blocks: list[dict[str, Any]] = []
+        for idx, block in enumerate(data_list):
+            if not isinstance(block, dict):
+                raise CustomSentencesValidationError(
+                    f"Element #{idx + 1} w '{intent_name}.data' musi być słownikiem."
+                )
+            extra_block = set(block.keys()) - ALLOWED_DATA_ITEM_KEYS
+            if extra_block:
+                raise CustomSentencesValidationError(
+                    f"Blok #{idx + 1} w '{intent_name}.data' zawiera niedozwolone klucze: {', '.join(sorted(extra_block))}."
+                )
+            raw_sents = block.get("sentences")
+            if not isinstance(raw_sents, list) or not raw_sents or len(raw_sents) > MAX_SENTENCES_PER_BLOCK:
+                raise CustomSentencesValidationError(
+                    f"Blok #{idx + 1} w '{intent_name}.data' wymaga niepustej listy 'sentences' (maks. {MAX_SENTENCES_PER_BLOCK})."
+                )
+            clean_sents: list[str] = []
+            for s in raw_sents:
+                if not isinstance(s, str):
+                    raise CustomSentencesValidationError(
+                        f"Wszystkie elementy 'sentences' w '{intent_name}' muszą być tekstem."
+                    )
+                cs = s.strip()
+                if len(cs) < 2 or len(cs) > MAX_SENTENCE_LEN or _has_control_chars(cs) or _contains_template_markers(cs):
+                    raise CustomSentencesValidationError(
+                        f"Nieprawidłowe zdanie w '{intent_name}.data' (długość 2–{MAX_SENTENCE_LEN}, bez znaków sterujących)."
+                    )
+                clean_sents.append(cs)
+
+            clean_block: dict[str, Any] = {"sentences": clean_sents}
+
+            if "slots" in block:
+                raw_slots = block["slots"]
+                if not isinstance(raw_slots, dict) or len(raw_slots) > MAX_SLOTS_PER_BLOCK:
+                    raise CustomSentencesValidationError(
+                        f"Pole 'slots' w '{intent_name}' musi być słownikiem (maks. {MAX_SLOTS_PER_BLOCK} wpisów)."
+                    )
+                clean_slots: dict[str, Any] = {}
+                for sk, sv in raw_slots.items():
+                    if not isinstance(sk, str) or not _IDENTIFIER_RE.fullmatch(sk):
+                        raise CustomSentencesValidationError(f"Nieprawidłowy klucz slotu '{sk}' w '{intent_name}'.")
+                    if not _is_simple_scalar_or_list(sv):
+                        raise CustomSentencesValidationError(
+                            f"Nieprawidłowa wartość slotu '{sk}' w '{intent_name}'."
+                        )
+                    clean_slots[sk] = sv
+                if clean_slots:
+                    clean_block["slots"] = clean_slots
+
+            if "requires_context" in block:
+                raw_ctx = block["requires_context"]
+                if not isinstance(raw_ctx, dict) or not raw_ctx or len(raw_ctx) > len(ALLOWED_CONTEXT_KEYS):
+                    raise CustomSentencesValidationError(
+                        f"Pole 'requires_context' w '{intent_name}' musi być niepustym słownikiem."
+                    )
+                extra_ctx = set(raw_ctx.keys()) - ALLOWED_CONTEXT_KEYS
+                if extra_ctx:
+                    raise CustomSentencesValidationError(
+                        f"Pole 'requires_context' zawiera niedozwolone klucze: {', '.join(sorted(extra_ctx))}."
+                    )
+                clean_ctx: dict[str, Any] = {}
+                for ck, cv in raw_ctx.items():
+                    if isinstance(cv, dict):
+                        if set(cv.keys()) != {"slot"} or type(cv["slot"]) is not bool:
+                            raise CustomSentencesValidationError(
+                                f"Nieprawidłowa wartość kontekstu '{ck}' w '{intent_name}'."
+                            )
+                        clean_ctx[ck] = {"slot": cv["slot"]}
+                    elif _is_simple_scalar_or_list(cv):
+                        clean_ctx[ck] = cv
+                    else:
+                        raise CustomSentencesValidationError(
+                            f"Nieprawidłowa wartość kontekstu '{ck}' w '{intent_name}'."
+                        )
+                clean_block["requires_context"] = clean_ctx
+
+            if "lists" in block:
+                clean_block["lists"] = _validate_lists_dict(block["lists"], label=f"{intent_name}.data.lists")
+
+            clean_blocks.append(clean_block)
+
+        clean_intents[intent_name] = {"data": clean_blocks}
+
+    validated: dict[str, Any] = {
+        "language": "pl",
+        "intents": clean_intents,
+    }
+    if "lists" in parsed:
+        validated["lists"] = _validate_lists_dict(parsed["lists"], label="lists")
+
+    is_sensitive, sensitive_reason = detect_sensitive_custom_sentences(validated)
+    if is_sensitive and not allow_sensitive:
+        raise CustomSentencesValidationError(
+            sensitive_reason
+            or "Zdania dotyczą obszaru wrażliwego i wymagają jawnego potwierdzenia (allow_sensitive=true).",
+            code="sensitive_confirmation_required",
+        )
+
+    return validated
+
+
+def _check_not_symlink(path: Path, label: str) -> None:
+    if os.path.islink(path):
+        raise CustomSentencesSecurityError(
+            f"Odmowa operacji: element ścieżki '{label}' jest dowiązaniem symbolicznym (symlink)."
+        )
+
+
+def _resolve_fixed_paths(
+    config_root: str | Path = DEFAULT_HA_CONFIG_DIR,
+    *,
+    create_dirs: bool = False,
+) -> tuple[Path, Path, Path]:
+    """Validate every component along the fixed path `<config_root>/custom_sentences/pl/ha_panel.yaml`.
+
+    Returns `(parent_dir, target_file, backup_file)`. Never accepts a caller path argument.
+    """
+    root = Path(config_root)
+    if not root.exists():
+        raise CustomSentencesSecurityError(
+            f"Katalog konfiguracji Home Assistant ({root}) nie jest dostępny w kontenerze dodatku."
+        )
+    _check_not_symlink(root, str(root))
+    if not root.is_dir():
+        raise CustomSentencesSecurityError("Ścieżka katalogu konfiguracji Home Assistant nie jest katalogiem.")
+
+    real_root = os.path.realpath(root)
+
+    cur = root
+    for part in CUSTOM_SENTENCES_REL_PARTS[:-1]:
+        cur = cur / part
+        if os.path.lexists(cur):
+            _check_not_symlink(cur, part)
+            if not cur.is_dir():
+                raise CustomSentencesSecurityError(
+                    f"Element ścieżki '{part}' istnieje, ale nie jest katalogiem."
+                )
+        elif create_dirs:
+            os.mkdir(cur, mode=0o755)
+            _check_not_symlink(cur, part)
+
+    parent_dir = root / CUSTOM_SENTENCES_REL_PARTS[0] / CUSTOM_SENTENCES_REL_PARTS[1]
+    target_file = parent_dir / CUSTOM_SENTENCES_REL_PARTS[2]
+    backup_file = parent_dir / f"{CUSTOM_SENTENCES_REL_PARTS[2]}.bak"
+
+    # Verify target and backup are not symlinks (and not directories)
+    if os.path.lexists(target_file):
+        _check_not_symlink(target_file, CUSTOM_SENTENCES_REL_PARTS[2])
+        if target_file.is_dir():
+            raise CustomSentencesSecurityError("Docelowa ścieżka ha_panel.yaml jest katalogiem.")
+    if os.path.lexists(backup_file):
+        _check_not_symlink(backup_file, backup_file.name)
+        if backup_file.is_dir():
+            raise CustomSentencesSecurityError("Ścieżka kopii zapasowej ha_panel.yaml.bak jest katalogiem.")
+
+    expected_real_parent = os.path.join(real_root, *CUSTOM_SENTENCES_REL_PARTS[:-1])
+    if parent_dir.exists() and os.path.realpath(parent_dir) != expected_real_parent:
+        raise CustomSentencesSecurityError(
+            "Wykryto przekierowanie ścieżki custom_sentences/pl poza katalog konfiguracji HA."
+        )
+    if target_file.exists():
+        expected_real_target = os.path.join(expected_real_parent, CUSTOM_SENTENCES_REL_PARTS[2])
+        if os.path.realpath(target_file) != expected_real_target:
+            raise CustomSentencesSecurityError(
+                "Wykryto przekierowanie pliku ha_panel.yaml poza dozwoloną ścieżkę."
+            )
+
+    return parent_dir, target_file, backup_file
+
+
+def _read_regular_file_bytes(path: Path) -> bytes:
+    """Read file bytes safely without following symlinks and enforcing size limit."""
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError as exc:
+        raise CustomSentencesSecurityError(f"Nie można bezpiecznie otworzyć pliku ha_panel.yaml: {exc}") from exc
+    try:
+        st = os.fstat(fd)
+        if st.st_size > MAX_CUSTOM_SENTENCES_BYTES:
+            raise CustomSentencesValidationError(
+                f"Istniejący plik ha_panel.yaml przekracza limit {MAX_CUSTOM_SENTENCES_BYTES} bajtów."
+            )
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            chunk = os.read(fd, 8192)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > MAX_CUSTOM_SENTENCES_BYTES:
+                raise CustomSentencesValidationError(
+                    f"Istniejący plik ha_panel.yaml przekracza limit {MAX_CUSTOM_SENTENCES_BYTES} bajtów."
+                )
+            chunks.append(chunk)
+        return b"".join(chunks)
+    finally:
+        os.close(fd)
+
+
+def _atomic_write_bytes(parent_dir: Path, dest_path: Path, data: bytes) -> None:
+    """Atomically write bytes to `dest_path` using temp file in same directory + fsync + os.replace."""
+    _check_not_symlink(parent_dir, parent_dir.name)
+    if os.path.lexists(dest_path):
+        _check_not_symlink(dest_path, dest_path.name)
+
+    tmp_name = f".{dest_path.name}.tmp.{secrets.token_hex(8)}"
+    tmp_path = parent_dir / tmp_name
+    flags = (
+        os.O_CREAT
+        | os.O_EXCL
+        | os.O_WRONLY
+        | getattr(os, "O_BINARY", 0)
+        | getattr(os, "O_NOFOLLOW", 0)
+    )
+    fd = os.open(tmp_path, flags, 0o644)
+    try:
+        view = memoryview(data)
+        written = 0
+        while written < len(view):
+            n = os.write(fd, view[written:])
+            if n <= 0:
+                raise OSError("Short write while saving custom_sentences file.")
+            written += n
+        os.fsync(fd)
+    except Exception:
+        try:
+            os.close(fd)
+        finally:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+        raise
+    else:
+        os.close(fd)
+
+    try:
+        # Re-check dest_path is not a symlink right before atomic replace
+        if os.path.lexists(dest_path):
+            _check_not_symlink(dest_path, dest_path.name)
+        os.replace(tmp_path, dest_path)
+    except Exception:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise
+
+
+def _sha256_hex(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def read_custom_sentences_file(
+    config_root: str | Path = DEFAULT_HA_CONFIG_DIR,
+) -> dict[str, Any]:
+    """Read the fixed `custom_sentences/pl/ha_panel.yaml` file (or report absence)."""
+    _parent_dir, target_file, _backup_file = _resolve_fixed_paths(config_root, create_dirs=False)
+    if not os.path.lexists(target_file):
+        return {
+            "file_path": "/".join(CUSTOM_SENTENCES_REL_PARTS),
+            "exists": False,
+            "content": "",
+            "sha256": None,
+            "size_bytes": 0,
+        }
+
+    raw = _read_regular_file_bytes(target_file)
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise CustomSentencesValidationError(
+            "Istniejący plik ha_panel.yaml nie jest poprawnym tekstem UTF-8."
+        ) from exc
+
+    return {
+        "file_path": "/".join(CUSTOM_SENTENCES_REL_PARTS),
+        "exists": True,
+        "content": text,
+        "sha256": _sha256_hex(raw),
+        "size_bytes": len(raw),
+    }
+
+
+def write_custom_sentences_file(
+    config_root: str | Path = DEFAULT_HA_CONFIG_DIR,
+    *,
+    content: str,
+    allow_sensitive: bool = False,
+    expected_sha256: str | None = None,
+    remove_file: bool = False,
+) -> dict[str, Any]:
+    """Validate, back up, and atomically write (or remove on undo) `custom_sentences/pl/ha_panel.yaml`.
+
+    `expected_sha256`:
+      - `None`: skip optimistic concurrency check
+      - `""`: require the file to NOT exist currently
+      - 64-char hex string: require the existing file's SHA-256 to match exactly
+    """
+    if expected_sha256 is not None:
+        if not isinstance(expected_sha256, str):
+            raise CustomSentencesValidationError("Parametr expected_sha256 musi być tekstem lub null.")
+        if expected_sha256 != "" and not _SHA256_RE.fullmatch(expected_sha256):
+            raise CustomSentencesValidationError("Nieprawidłowy format expected_sha256.")
+
+    if remove_file:
+        if content != "":
+            raise CustomSentencesValidationError("Usunięcie pliku (remove_file=true) wymaga pustego parametru content.")
+        parent_dir, target_file, backup_file = _resolve_fixed_paths(config_root, create_dirs=False)
+        existed = os.path.lexists(target_file)
+        if not existed:
+            if expected_sha256 not in (None, ""):
+                raise CustomSentencesConflictError(
+                    "Plik custom_sentences/pl/ha_panel.yaml nie istnieje już w Home Assistant (konflikt SHA-256)."
+                )
+            return {
+                "file_path": "/".join(CUSTOM_SENTENCES_REL_PARTS),
+                "written": True,
+                "removed": False,
+                "exists": False,
+                "sha256": None,
+                "size_bytes": 0,
+                "backup_created": False,
+            }
+
+        prev_bytes = _read_regular_file_bytes(target_file)
+        prev_sha = _sha256_hex(prev_bytes)
+        if expected_sha256 is not None and prev_sha != expected_sha256:
+            raise CustomSentencesConflictError(
+                "Plik custom_sentences/pl/ha_panel.yaml zmienił się w Home Assistant od czasu ostatniego odczytu."
+            )
+        _atomic_write_bytes(parent_dir, backup_file, prev_bytes)
+        _check_not_symlink(target_file, target_file.name)
+        os.unlink(target_file)
+        return {
+            "file_path": "/".join(CUSTOM_SENTENCES_REL_PARTS),
+            "written": True,
+            "removed": True,
+            "exists": False,
+            "sha256": None,
+            "size_bytes": 0,
+            "backup_created": True,
+        }
+
+    # Strict validation BEFORE touching filesystem
+    validate_custom_sentences_yaml(content, allow_sensitive=allow_sensitive)
+    new_bytes = content.encode("utf-8")
+
+    parent_dir, target_file, backup_file = _resolve_fixed_paths(config_root, create_dirs=True)
+    existed = os.path.lexists(target_file)
+    backup_created = False
+
+    if existed:
+        prev_bytes = _read_regular_file_bytes(target_file)
+        prev_sha = _sha256_hex(prev_bytes)
+        if expected_sha256 is not None and prev_sha != expected_sha256:
+            raise CustomSentencesConflictError(
+                "Plik custom_sentences/pl/ha_panel.yaml zmienił się w Home Assistant od czasu ostatniego odczytu."
+            )
+        _atomic_write_bytes(parent_dir, backup_file, prev_bytes)
+        backup_created = True
+    else:
+        if expected_sha256 not in (None, ""):
+            raise CustomSentencesConflictError(
+                "Oczekiwano istniejącego pliku custom_sentences/pl/ha_panel.yaml, ale plik nie istnieje."
+            )
+
+    _atomic_write_bytes(parent_dir, target_file, new_bytes)
+    new_sha = _sha256_hex(new_bytes)
+    return {
+        "file_path": "/".join(CUSTOM_SENTENCES_REL_PARTS),
+        "written": True,
+        "removed": False,
+        "exists": True,
+        "sha256": new_sha,
+        "size_bytes": len(new_bytes),
+        "backup_created": backup_created,
+    }

@@ -6,13 +6,16 @@ import asyncio
 import base64
 import json
 import logging
+import os
 import random
+from pathlib import Path
 from typing import Any
 
 import aiohttp
 
 from .const import (
     AGENT_VERSION_HEADER,
+    DEFAULT_HA_CONFIG_DIR,
     DEFAULT_WS_PATH,
     HEARTBEAT_INTERVAL_SECONDS,
     INITIAL_BACKOFF_SECONDS,
@@ -32,6 +35,11 @@ from .crypto import (
     compute_sha256,
     derive_session_secret,
     encrypt_backup_bytes,
+)
+from .custom_sentences import (
+    CustomSentencesError,
+    read_custom_sentences_file,
+    write_custom_sentences_file,
 )
 from .ha_bridge import HABridgeError, HomeAssistantBridge
 from .host_metrics import collect_host_metrics
@@ -59,10 +67,16 @@ class HAPanelAddonAgent:
         *,
         store: CredentialsStore | None = None,
         bridge: HomeAssistantBridge | None = None,
+        ha_config_dir: str | Path | None = None,
     ) -> None:
         self.options = dict(options or {})
         self.store = store or CredentialsStore()
         self.bridge = bridge or HomeAssistantBridge()
+        self._ha_config_dir = Path(
+            ha_config_dir
+            if ha_config_dir is not None
+            else (os.environ.get("HA_CONFIG_DIR") or DEFAULT_HA_CONFIG_DIR)
+        )
         self._stop_event = asyncio.Event()
         self._session_secret = ""
         self._anti_replay = AntiReplayValidator()
@@ -285,6 +299,44 @@ class HAPanelAddonAgent:
                 content_b64=params.get("content_b64"),
                 content_type=params.get("content_type"),
             )
+        if method == "read_custom_sentences":
+            try:
+                data = await asyncio.to_thread(read_custom_sentences_file, self._ha_config_dir)
+            except CustomSentencesError as exc:
+                raise HABridgeError(exc.code, exc.message) from exc
+            data["read_only_mode"] = policy.read_only_mode
+            data["allow_custom_sentences"] = policy.allow_custom_sentences
+            data["writable"] = (not policy.read_only_mode) and policy.allow_custom_sentences
+            return data
+        if method == "write_custom_sentences":
+            try:
+                res = await asyncio.to_thread(
+                    write_custom_sentences_file,
+                    self._ha_config_dir,
+                    content=str(params.get("content") or ""),
+                    allow_sensitive=bool(params.get("allow_sensitive", False)),
+                    expected_sha256=params.get("expected_sha256"),
+                    remove_file=bool(params.get("remove_file", False)),
+                )
+            except CustomSentencesError as exc:
+                raise HABridgeError(exc.code, exc.message) from exc
+
+            reloaded = False
+            reload_error: str | None = None
+            try:
+                await self.bridge.call_service(ha_session, "conversation", "reload", {"language": "pl"})
+                reloaded = True
+            except Exception as first_exc:
+                try:
+                    await self.bridge.call_service(ha_session, "conversation", "reload", {})
+                    reloaded = True
+                except Exception as second_exc:
+                    reloaded = False
+                    reload_error = str(second_exc or first_exc)[:250]
+            res["reloaded"] = reloaded
+            if reload_error:
+                res["reload_error"] = reload_error
+            return res
 
         raise ValueError(f"Unsupported RPC method: {method}")
 

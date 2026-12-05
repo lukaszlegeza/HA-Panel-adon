@@ -22,12 +22,14 @@ from .const import (
     ANTI_REPLAY_WINDOW_SECONDS,
     ERR_PERMISSION_DENIED_LOCAL,
     OPT_ALLOW_CLOUD_BACKUPS,
+    OPT_ALLOW_CUSTOM_SENTENCES,
     OPT_ALLOW_REMOTE_UPDATES,
     OPT_ALLOW_SERVICE_CALLS,
     OPT_ALLOW_VIEW_LOGS,
     OPT_READ_ONLY_MODE,
     REQUEST_ID_CACHE_TTL_SECONDS,
 )
+from .custom_sentences import CustomSentencesValidationError, validate_custom_sentences_yaml
 
 BACKUP_MAGIC_HEADER = b"HAPBENC1"
 BACKUP_SALT_LEN = 16
@@ -540,6 +542,10 @@ class LocalPolicyEvaluator:
         return bool(self._opts.get(OPT_ALLOW_CLOUD_BACKUPS, False))
 
     @property
+    def allow_custom_sentences(self) -> bool:
+        return bool(self._opts.get(OPT_ALLOW_CUSTOM_SENTENCES, False))
+
+    @property
     def allow_view_logs(self) -> bool:
         return bool(self._opts.get(OPT_ALLOW_VIEW_LOGS, True))
 
@@ -755,6 +761,52 @@ class LocalPolicyEvaluator:
         elif method == "get_host_metrics":
             # Strictly read-only container telemetry; allowed in read_only_mode
             return
+
+        elif method == "read_custom_sentences":
+            if p:
+                raise LocalPolicyError(
+                    "Komenda 'read_custom_sentences' nie przyjmuje żadnych parametrów (ścieżka jest stała)."
+                )
+            return
+
+        elif method == "write_custom_sentences":
+            allowed_keys = {"content", "allow_sensitive", "expected_sha256", "remove_file"}
+            extra_keys = set(p.keys()) - allowed_keys
+            if extra_keys:
+                raise LocalPolicyError(
+                    "Komenda 'write_custom_sentences' nie przyjmuje parametru ścieżki ani nieznanych kluczy: "
+                    + ", ".join(sorted(extra_keys))
+                )
+            if self.read_only_mode:
+                raise LocalPolicyError(
+                    "Instancja działa w lokalnym trybie tylko do odczytu (read_only_mode=True)."
+                )
+            if not self.allow_custom_sentences:
+                raise LocalPolicyError(
+                    "Zapis własnych zdań custom_sentences jest wyłączony lokalnie w konfiguracji dodatku (allow_custom_sentences=False)."
+                )
+            if allowed_actions is not None and "manage_automations" not in allowed_actions:
+                raise LocalPolicyError("Brak uprawnienia 'manage_automations'.", code="permission_denied")
+            raw_content = p.get("content")
+            raw_allow_sens = p.get("allow_sensitive", False)
+            raw_remove = p.get("remove_file", False)
+            raw_exp_sha = p.get("expected_sha256")
+            if not isinstance(raw_content, str):
+                raise LocalPolicyError("Parametr 'content' dla write_custom_sentences musi być tekstem.")
+            if type(raw_allow_sens) is not bool:
+                raise LocalPolicyError("Parametr 'allow_sensitive' musi być wartością logiczną (bool).")
+            if type(raw_remove) is not bool:
+                raise LocalPolicyError("Parametr 'remove_file' musi być wartością logiczną (bool).")
+            if raw_exp_sha is not None and not isinstance(raw_exp_sha, str):
+                raise LocalPolicyError("Parametr 'expected_sha256' musi być tekstem lub null.")
+            if raw_remove:
+                if raw_content != "":
+                    raise LocalPolicyError("Usunięcie pliku (remove_file=true) wymaga pustego parametru content.")
+            else:
+                try:
+                    validate_custom_sentences_yaml(raw_content, allow_sensitive=raw_allow_sens)
+                except CustomSentencesValidationError as exc:
+                    raise LocalPolicyError(exc.message, code=exc.code) from exc
 
 
 _SUPERVISOR_READ_RE = re.compile(r"(store/)?addons/[a-zA-Z0-9._\-]{1,128}/info")

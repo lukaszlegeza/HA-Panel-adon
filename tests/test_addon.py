@@ -560,9 +560,9 @@ def test_addon_v035_host_metrics_policy_and_minimal_privileges(tmp_path: Path) -
     from ha_panel_addon.const import ADDON_VERSION
     from ha_panel_addon.host_metrics import collect_host_metrics
 
-    assert ADDON_VERSION == "0.3.6"
+    assert ADDON_VERSION == "0.3.7"
     config_yaml = (ADDON_DIR / "config.yaml").read_text(encoding="utf-8")
-    assert 'version: "0.3.6"' in config_yaml
+    assert 'version: "0.3.7"' in config_yaml
     assert "collect_host_metrics: true" in config_yaml
     # Ensure NO privilege escalation was added to config.yaml!
     for forbidden in ("privileged:", "full_access: true", "host_pid: true", "devices:"):
@@ -1118,9 +1118,10 @@ def test_addon_v036_voice_assistant_ws_commands_and_strict_validation(
     from ha_panel_addon.const import ADDON_VERSION
     from ha_panel_addon.ha_bridge import HABridgeError, HomeAssistantBridge
 
-    assert ADDON_VERSION == "0.3.6"
+    assert ADDON_VERSION == "0.3.7"
     changelog = (ADDON_DIR / "CHANGELOG.md").read_text(encoding="utf-8")
     assert "## 0.3.6" in changelog
+    assert "## 0.3.7" in changelog
 
     ro = LocalPolicyEvaluator({"read_only_mode": True, "allow_service_calls": False})
     rw_no_svc = LocalPolicyEvaluator({"read_only_mode": False, "allow_service_calls": False})
@@ -1276,6 +1277,345 @@ def test_addon_v036_voice_assistant_ws_commands_and_strict_validation(
     ):
         with pytest.raises(LocalPolicyError):
             rw.assert_allowed("ws_command", {"command_type": forbidden_cmd}, allowed_actions=["control_entities"])
+
+
+def test_addon_v037_custom_sentences_manifest_docs_and_policy() -> None:
+    from ha_panel_addon.const import ADDON_VERSION
+
+    assert ADDON_VERSION == "0.3.7"
+    config_yaml = (ADDON_DIR / "config.yaml").read_text(encoding="utf-8")
+    assert 'version: "0.3.7"' in config_yaml
+    assert "type: homeassistant_config" in config_yaml
+    assert "read_only: false" in config_yaml
+    assert "allow_custom_sentences: false" in config_yaml
+    assert 'allow_custom_sentences: "bool"' in config_yaml
+
+    reqs = (ADDON_DIR / "requirements.txt").read_text(encoding="utf-8")
+    assert "PyYAML" in reqs
+
+    docs = (ADDON_DIR / "DOCS.md").read_text(encoding="utf-8")
+    assert "homeassistant_config" in docs
+    assert "secrets.yaml" in docs
+    assert "custom_sentences/pl/ha_panel.yaml" in docs
+    assert "allow_custom_sentences" in docs
+
+    for lang_file in ("pl.yaml", "en.yaml"):
+        tr = (ADDON_DIR / "translations" / lang_file).read_text(encoding="utf-8")
+        assert "allow_custom_sentences:" in tr
+
+    valid_yaml = (
+        'language: "pl"\n'
+        "intents:\n"
+        "  HassTurnOn:\n"
+        "    data:\n"
+        "      - sentences:\n"
+        '          - "odpal {name}"\n'
+    )
+
+    # Default policy: read_only_mode=True, allow_custom_sentences=False -> read allowed (empty params), write blocked
+    default_pol = LocalPolicyEvaluator({})
+    assert default_pol.allow_custom_sentences is False
+    default_pol.assert_allowed("read_custom_sentences", {})
+    with pytest.raises(LocalPolicyError):
+        default_pol.assert_allowed("read_custom_sentences", {"path": "../secrets.yaml"})
+    with pytest.raises(LocalPolicyError):
+        default_pol.assert_allowed(
+            "write_custom_sentences",
+            {"content": valid_yaml},
+            allowed_actions=["manage_automations"],
+        )
+
+    # read_only_mode=False, allow_custom_sentences=False -> write STILL blocked
+    opt_off = LocalPolicyEvaluator({"read_only_mode": False, "allow_custom_sentences": False})
+    with pytest.raises(LocalPolicyError, match="allow_custom_sentences"):
+        opt_off.assert_allowed(
+            "write_custom_sentences",
+            {"content": valid_yaml},
+            allowed_actions=["manage_automations"],
+        )
+
+    # read_only_mode=True, allow_custom_sentences=True -> write STILL blocked
+    ro_on = LocalPolicyEvaluator({"read_only_mode": True, "allow_custom_sentences": True})
+    with pytest.raises(LocalPolicyError, match="read_only_mode"):
+        ro_on.assert_allowed(
+            "write_custom_sentences",
+            {"content": valid_yaml},
+            allowed_actions=["manage_automations"],
+        )
+
+    # Both enabled: requires manage_automations, rejects ANY path / extra param
+    enabled = LocalPolicyEvaluator({"read_only_mode": False, "allow_custom_sentences": True})
+    with pytest.raises(LocalPolicyError) as exc_perm:
+        enabled.assert_allowed(
+            "write_custom_sentences",
+            {"content": valid_yaml},
+            allowed_actions=["view_overview"],
+        )
+    assert exc_perm.value.code == "permission_denied"
+
+    for bad_key in ("path", "file", "filename", "language", "target"):
+        with pytest.raises(LocalPolicyError):
+            enabled.assert_allowed(
+                "write_custom_sentences",
+                {"content": valid_yaml, bad_key: "../secrets.yaml"},
+                allowed_actions=["manage_automations"],
+            )
+
+    enabled.assert_allowed(
+        "write_custom_sentences",
+        {"content": valid_yaml, "allow_sensitive": False},
+        allowed_actions=["manage_automations"],
+    )
+
+
+def test_addon_v037_custom_sentences_validation_symlinks_backup_atomic_and_reload(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import os
+
+    _ensure_aiohttp_stub(monkeypatch)
+    from ha_panel_addon.custom_sentences import (
+        MAX_CUSTOM_SENTENCES_BYTES,
+        CustomSentencesConflictError,
+        CustomSentencesSecurityError,
+        CustomSentencesValidationError,
+        read_custom_sentences_file,
+        validate_custom_sentences_yaml,
+        write_custom_sentences_file,
+    )
+    from ha_panel_addon.tunnel_agent import HAPanelAddonAgent
+
+    # 1. Schema & safety validation cases
+    valid_basic = (
+        'language: "pl"\n'
+        "intents:\n"
+        "  HassTurnOn:\n"
+        "    data:\n"
+        "      - sentences:\n"
+        '          - "odpal {name}"\n'
+        "        slots:\n"
+        '          name: "żyrandol"\n'
+    )
+    parsed = validate_custom_sentences_yaml(valid_basic)
+    assert parsed["language"] == "pl"
+
+    # Verified built-in timer intents allowed; wrong/unknown custom intents rejected
+    valid_timer = (
+        'language: "pl"\n'
+        "intents:\n"
+        "  HassStartTimer:\n"
+        "    data:\n"
+        "      - sentences:\n"
+        '          - "odliczaj {minutes} minut"\n'
+    )
+    validate_custom_sentences_yaml(valid_timer)
+
+    invalid_yamls: list[str] = [
+        "",
+        "not: [valid: yaml",
+        'language: "en"\nintents:\n  HassTurnOn:\n    data:\n      - sentences: ["test ok"]\n',
+        'language: "pl"\nextra_key: 123\nintents: {}\n',
+        'language: "pl"\nresponses:\n  intents:\n    HassTurnOn:\n      default: "ok"\nintents: {}\n',
+        # Unknown custom intent (requires intent_script)
+        'language: "pl"\nintents:\n  MyCustomMovieIntent:\n    data:\n      - sentences: ["robimy kino"]\n',
+        # Deprecated / disallowed intents
+        'language: "pl"\nintents:\n  HassOpenCover:\n    data:\n      - sentences: ["otwórz rolety"]\n',
+        'language: "pl"\nintents:\n  HassLockDoor:\n    data:\n      - sentences: ["zamknij zamek"]\n',
+        # Old typo timer intent
+        'language: "pl"\nintents:\n  HassTimerStart:\n    data:\n      - sentences: ["ustaw minutnik"]\n',
+        # Duplicate YAML keys
+        'language: "pl"\nintents:\n  HassTurnOn:\n    data:\n      - sentences: ["a ok"]\n  HassTurnOn:\n    data:\n      - sentences: ["b ok"]\n',
+        # Jinja template injection
+        'language: "pl"\nintents:\n  HassTurnOn:\n    data:\n      - sentences: ["odpal {{ states.light }}"]\n',
+        # NUL byte
+        'language: "pl"\nintents: {}\x00\n',
+        # Oversized (> 64 KiB)
+        'language: "pl"\nintents:\n  HassTurnOn:\n    data:\n      - sentences:\n'
+        + "".join(f'          - "zdanie numer {i:04d} {"a" * 80}"\n' for i in range(900)),
+    ]
+    for bad in invalid_yamls:
+        with pytest.raises(CustomSentencesValidationError):
+            validate_custom_sentences_yaml(bad)
+
+    # Sensitive intents (lock / alarm / cover opening) require allow_sensitive=True
+    sensitive_cases = [
+        'language: "pl"\nintents:\n  HassTurnOff:\n    data:\n      - sentences: ["otwórz zamek wejściowy"]\n        slots:\n          domain: "lock"\n',
+        'language: "pl"\nintents:\n  HassTurnOn:\n    data:\n      - sentences: ["podnieś roletę w salonie"]\n        slots:\n          domain: "cover"\n',
+        'language: "pl"\nintents:\n  HassSetPosition:\n    data:\n      - sentences: ["ustaw roletę na {position}"]\n        requires_context:\n          domain: "cover"\n',
+        'language: "pl"\nintents:\n  HassTurnOn:\n    data:\n      - sentences: ["otwórz bramę garażową"]\n',
+    ]
+    for sens_yaml in sensitive_cases:
+        with pytest.raises(CustomSentencesValidationError) as exc_s:
+            validate_custom_sentences_yaml(sens_yaml, allow_sensitive=False)
+        assert exc_s.value.code == "sensitive_confirmation_required"
+        # Allowed when explicitly confirmed
+        validate_custom_sentences_yaml(sens_yaml, allow_sensitive=True)
+
+    # 2. Fixed path, untouched secrets.yaml & user files, backup before write, atomic write, conflict check
+    ha_cfg = tmp_path / "homeassistant"
+    ha_cfg.mkdir()
+    secrets_file = ha_cfg / "secrets.yaml"
+    secrets_file.write_text("api_key: SUPER_SECRET_DO_NOT_TOUCH\n", encoding="utf-8")
+    user_cs_dir = ha_cfg / "custom_sentences" / "pl"
+    user_cs_dir.mkdir(parents=True)
+    user_cs_file = user_cs_dir / "moje_zdania.yaml"
+    user_cs_file.write_text('language: "pl"\nintents: {}\n', encoding="utf-8")
+
+    # Initial read: ha_panel.yaml does not exist
+    r0 = read_custom_sentences_file(ha_cfg)
+    assert r0["exists"] is False
+    assert r0["content"] == ""
+    assert r0["sha256"] is None
+    assert r0["file_path"] == "custom_sentences/pl/ha_panel.yaml"
+
+    # First write creates file atomically (using os.replace, no leftover .tmp files), no .bak yet
+    replace_calls: list[tuple[Path, Path]] = []
+    real_replace = os.replace
+
+    def _spy_replace(src: Any, dst: Any) -> None:
+        replace_calls.append((Path(src), Path(dst)))
+        real_replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", _spy_replace)
+    w1 = write_custom_sentences_file(ha_cfg, content=valid_basic, expected_sha256="")
+    assert w1["written"] is True
+    assert w1["backup_created"] is False
+    assert w1["exists"] is True
+    assert len(replace_calls) == 1
+    assert replace_calls[0][1] == user_cs_dir / "ha_panel.yaml"
+    assert not list(user_cs_dir.glob("*.tmp.*"))
+    assert not (user_cs_dir / "ha_panel.yaml.bak").exists()
+
+    # Second write creates .bak containing v1 content and atomically replaces ha_panel.yaml
+    valid_v2 = (
+        'language: "pl"\n'
+        "intents:\n"
+        "  HassTurnOn:\n"
+        "    data:\n"
+        "      - sentences:\n"
+        '          - "odpal {name}"\n'
+        "        slots:\n"
+        '          name: "żyrandol"\n'
+        "  HassTurnOff:\n"
+        "    data:\n"
+        "      - sentences:\n"
+        '          - "zgaś {name}"\n'
+    )
+    w2 = write_custom_sentences_file(ha_cfg, content=valid_v2, expected_sha256=w1["sha256"])
+    assert w2["backup_created"] is True
+    assert (user_cs_dir / "ha_panel.yaml.bak").read_text(encoding="utf-8") == valid_basic
+    assert (user_cs_dir / "ha_panel.yaml").read_text(encoding="utf-8") == valid_v2
+
+    # Conflict check on stale expected_sha256 refuses write without touching file
+    with pytest.raises(CustomSentencesConflictError):
+        write_custom_sentences_file(ha_cfg, content=valid_basic, expected_sha256=w1["sha256"])
+    assert (user_cs_dir / "ha_panel.yaml").read_text(encoding="utf-8") == valid_v2
+
+    # secrets.yaml and user's custom file completely untouched!
+    assert secrets_file.read_text(encoding="utf-8") == "api_key: SUPER_SECRET_DO_NOT_TOUCH\n"
+    assert user_cs_file.read_text(encoding="utf-8") == 'language: "pl"\nintents: {}\n'
+
+    # Oversized existing file refused on read
+    monkeypatch.setattr(os, "replace", real_replace)
+    oversized_path = user_cs_dir / "ha_panel.yaml"
+    oversized_path.write_bytes(b"a" * (MAX_CUSTOM_SENTENCES_BYTES + 10))
+    with pytest.raises(CustomSentencesValidationError):
+        read_custom_sentences_file(ha_cfg)
+    oversized_path.write_text(valid_v2, encoding="utf-8")
+
+    # 3. Symlink refusal on EVERY path component (custom_sentences, pl, ha_panel.yaml, ha_panel.yaml.bak)
+    for bad_target in (
+        ha_cfg / "custom_sentences",
+        ha_cfg / "custom_sentences" / "pl",
+        ha_cfg / "custom_sentences" / "pl" / "ha_panel.yaml",
+        ha_cfg / "custom_sentences" / "pl" / "ha_panel.yaml.bak",
+    ):
+        monkeypatch.setattr(os.path, "islink", lambda p, bt=bad_target: Path(p) == bt)
+        with pytest.raises(CustomSentencesSecurityError, match="symlink"):
+            read_custom_sentences_file(ha_cfg)
+        with pytest.raises(CustomSentencesSecurityError, match="symlink"):
+            write_custom_sentences_file(ha_cfg, content=valid_basic)
+    monkeypatch.undo()
+
+    # Also test real OS symlink if the environment allows creating symlinks
+    sym_root = tmp_path / "sym_ha_cfg"
+    sym_root.mkdir()
+    outside_target = tmp_path / "outside_secret.yaml"
+    outside_target.write_text("secret: 1\n", encoding="utf-8")
+    (sym_root / "custom_sentences" / "pl").mkdir(parents=True)
+    try:
+        os.symlink(outside_target, sym_root / "custom_sentences" / "pl" / "ha_panel.yaml")
+    except (OSError, NotImplementedError):
+        pass
+    else:
+        with pytest.raises(CustomSentencesSecurityError, match="symlink"):
+            read_custom_sentences_file(sym_root)
+        with pytest.raises(CustomSentencesSecurityError, match="symlink"):
+            write_custom_sentences_file(sym_root, content=valid_basic)
+        assert outside_target.read_text(encoding="utf-8") == "secret: 1\n"
+
+    # 4. Tunnel agent RPC integration: read_custom_sentences, write_custom_sentences + conversation.reload, remove_file
+    class _FakeBridge:
+        def __init__(self) -> None:
+            self.service_calls: list[tuple[str, str, dict[str, Any]]] = []
+
+        async def call_service(
+            self,
+            _session: Any,
+            domain: str,
+            service: str,
+            service_data: dict[str, Any] | None = None,
+        ) -> list[dict[str, Any]]:
+            self.service_calls.append((domain, service, dict(service_data or {})))
+            return []
+
+    bridge = _FakeBridge()
+    agent = HAPanelAddonAgent(
+        {"read_only_mode": False, "allow_custom_sentences": True},
+        store=CredentialsStore(tmp_path / "creds_cs.json"),
+        bridge=bridge,  # type: ignore[arg-type]
+        ha_config_dir=ha_cfg,
+    )
+
+    read_rpc = asyncio.run(
+        agent.handle_rpc(SimpleNamespace(), "read_custom_sentences", {}, None)  # type: ignore[arg-type]
+    )
+    assert read_rpc["exists"] is True
+    assert read_rpc["writable"] is True
+    assert read_rpc["allow_custom_sentences"] is True
+    assert read_rpc["read_only_mode"] is False
+
+    write_rpc = asyncio.run(
+        agent.handle_rpc(
+            SimpleNamespace(),  # type: ignore[arg-type]
+            "write_custom_sentences",
+            {"content": valid_basic, "allow_sensitive": False, "expected_sha256": read_rpc["sha256"]},
+            ["manage_automations"],
+        )
+    )
+    assert write_rpc["written"] is True
+    assert write_rpc["backup_created"] is True
+    assert write_rpc["reloaded"] is True
+    assert bridge.service_calls == [("conversation", "reload", {"language": "pl"})]
+
+    # Undo removal via remove_file=True
+    rm_rpc = asyncio.run(
+        agent.handle_rpc(
+            SimpleNamespace(),  # type: ignore[arg-type]
+            "write_custom_sentences",
+            {"content": "", "remove_file": True, "expected_sha256": write_rpc["sha256"]},
+            ["manage_automations"],
+        )
+    )
+    assert rm_rpc["removed"] is True
+    assert rm_rpc["exists"] is False
+    assert rm_rpc["backup_created"] is True
+    assert rm_rpc["reloaded"] is True
+    assert not (user_cs_dir / "ha_panel.yaml").exists()
+    assert user_cs_file.exists()
+    assert len(bridge.service_calls) == 2
+
 
 
 

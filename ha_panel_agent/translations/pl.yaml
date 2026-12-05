@@ -20,6 +20,9 @@ configuration:
   allow_cloud_backups:
     name: "Zezwól na zaszyfrowane kopie zapasowe w chmurze"
     description: "Wymaga wyłączenia trybu tylko do odczytu oraz ustawienia klucza szyfrowania (min. 8 znaków)."
+  allow_custom_sentences:
+    name: "Zezwól na zapis własnych zdań Asystenta (custom_sentences)"
+    description: "Domyślnie wyłączone. Wymaga wyłączenia trybu tylko do odczytu. Zapisuje wyłącznie jeden plik custom_sentences/pl/ha_panel.yaml z walidacją YAML, kopią .bak i przeładowaniem conversation.reload (mapowanie homeassistant_config udostępnia kontenerowi katalog konfiguracji HA, ale kod dodatku nie dotyka żadnych innych plików)."
   allow_view_logs:
     name: "Zezwól na podgląd logów systemowych"
     description: "Pozwala na odczyt końcówki dziennika błędów Home Assistant (home-assistant.log)."
