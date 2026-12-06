@@ -35,6 +35,9 @@ configuration:
   access_ha_users:
     name: "Access: Home Assistant Users"
     description: "View and manage Home Assistant users, persons, and profile images."
+  access_emergency:
+    name: "Access: Emergency"
+    description: "Lets the panel Super Admin read logs, restart Core, Supervisor or host and remove an integration entry."
   backup_encryption_key:
     name: "Local Backup Encryption Key (.enc)"
     description: "Passphrase (min. 8 chars) used for client-side AES-256-GCM encryption. Never leaves your Home Assistant."

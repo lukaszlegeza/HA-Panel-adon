@@ -80,10 +80,10 @@ def _snapshot_tree(root: Path) -> dict[str, bytes | str]:
 
 
 def test_v0310_manifest_schema_translations_docs_and_changelog() -> None:
-    assert ADDON_VERSION == "0.3.12"
+    assert ADDON_VERSION == "0.3.13"
 
     cfg = yaml.safe_load((ADDON_DIR / "config.yaml").read_text(encoding="utf-8"))
-    assert cfg["version"] == "0.3.12"
+    assert cfg["version"] == "0.3.13"
 
     options = cfg["options"]
     schema = cfg["schema"]
@@ -154,7 +154,7 @@ def test_v0310_list_custom_sentences_missing_dir_and_no_writes(tmp_path: Path) -
     assert res_no_cs == {
         "language": "pl",
         "base_dir": "custom_sentences/pl",
-        "addon_version": "0.3.12",
+        "addon_version": "0.3.13",
         "access_level": "read",
         "files": [],
         "skipped": [],
@@ -249,7 +249,7 @@ def test_v0310_list_custom_sentences_recursive_raw_sorted_and_security(
 
     assert res["language"] == "pl"
     assert res["base_dir"] == "custom_sentences/pl"
-    assert res["addon_version"] == "0.3.12"
+    assert res["addon_version"] == "0.3.13"
     assert res["access_level"] == "read"
 
     file_paths = [f["file_path"] for f in res["files"]]
@@ -376,7 +376,7 @@ def test_v0310_access_levels_matrix_every_feature_and_action(caplog: pytest.LogC
     # 1. Default policy (empty options) -> global=read, all features effective=read
     pol_default = LocalPolicyEvaluator({})
     assert pol_default.global_level == "read"
-    for feat in FEATURE_SPECS:
+    for feat in (f for f, sp in FEATURE_SPECS.items() if sp.follows_global):
         assert pol_default.configured_level(feat) == "global"
         assert pol_default.effective_level(feat) == "read"
 
@@ -667,7 +667,7 @@ def test_v0310_legacy_migration_every_option_and_supervisor_persistence(
     assert m1["backup_encryption_key"] == "secret-pass"
     assert m1["access_level_global"] == "read"
     pol1 = LocalPolicyEvaluator(m1)
-    for feat in FEATURE_SPECS:
+    for feat in (f for f, sp in FEATURE_SPECS.items() if sp.follows_global):
         assert pol1.effective_level(feat) == "read"
 
     # 2. read_only_mode=True with allow_view_logs=False and collect_host_metrics=False -> off preserved
@@ -857,7 +857,7 @@ def test_v0310_get_access_policy_and_structured_error_wire_format(
     pol_reply = sent_frames[-1]
     assert pol_reply["ok"] is True
     res = pol_reply["result"]
-    assert res["addon_version"] == "0.3.12"
+    assert res["addon_version"] == "0.3.13"
     assert res["global"] == "read"
     assert set(res["features"].keys()) == set(FEATURE_SPECS.keys())
     assert res["features"]["custom_sentences"] == {

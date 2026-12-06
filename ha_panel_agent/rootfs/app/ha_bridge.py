@@ -310,6 +310,22 @@ class HomeAssistantBridge:
             _LOGGER.warning("Błąd Supervisor API dla '%s': %s", clean, exc)
             return {"data": None, "reason": "unavailable"}
 
+    async def supervisor_text(self, session: aiohttp.ClientSession, subpath: str) -> str:
+        """GET a plain-text Supervisor endpoint (logs); the caller passes a fixed path."""
+        if not self._token:
+            raise HABridgeError("auth_error", "Brak SUPERVISOR_TOKEN.")
+        try:
+            async with session.get(
+                f"{self._supervisor_url}/{subpath.lstrip('/')}",
+                headers={"Authorization": f"Bearer {self._token}", "Accept": "text/plain"},
+                timeout=aiohttp.ClientTimeout(total=30.0),
+            ) as resp:
+                if resp.status >= 400:
+                    raise HABridgeError("api_error", f"Supervisor API HTTP {resp.status}")
+                return await resp.text()
+        except (aiohttp.ClientError, TimeoutError) as exc:
+            raise HABridgeError("connection_error", f"Błąd Supervisor API: {exc}") from exc
+
     async def get_self_options(
         self,
         session: aiohttp.ClientSession,

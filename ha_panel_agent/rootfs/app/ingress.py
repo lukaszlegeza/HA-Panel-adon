@@ -54,12 +54,16 @@ _FEATURE_DESCRIPTIONS_PL: dict[str, str] = {
     "ai_models": "Status, przejęcie oraz podpinanie i odpinanie modelu językowego HA Panel (Ollama).",
     "logs": "Podgląd końcówki dziennika błędów Home Assistant (home-assistant.log).",
     "metrics": "Odczyt metryk sprzętowych hosta (CPU, temperatura, sieć) z /sys i /proc.",
+    "emergency": "Pozwala właścicielowi panelu HA Panel (Super Admin) w razie awarii czytać logi, restartować Core, Supervisor lub host oraz usuwać wpis integracji. Domyślnie wyłączone.",
     "ha_users": "Podgląd i zarządzanie użytkownikami, osobami oraz zdjęciami profilowymi HA.",
 }
 
 INGRESS_ACCESS_SCHEMA: dict[str, tuple[str, ...]] = {
     OPT_ACCESS_LEVEL_GLOBAL: GLOBAL_ALLOWED_LEVELS,
-    **{spec.option: (ACCESS_GLOBAL, *spec.allowed_levels) for spec in FEATURE_SPECS.values()},
+    **{
+        spec.option: ((ACCESS_GLOBAL,) if spec.follows_global else ()) + spec.allowed_levels
+        for spec in FEATURE_SPECS.values()
+    },
 }
 
 _SECURITY_HEADERS: dict[str, str] = {
@@ -142,6 +146,7 @@ def build_public_access_state(options: dict[str, Any] | None) -> dict[str, Any]:
                 "configured": policy.configured_level(spec.feature),
                 "effective": policy.effective_level(spec.feature),
                 "allowed_levels": list(spec.allowed_levels),
+                "follows_global": spec.follows_global,
             }
             for spec in FEATURE_SPECS.values()
         ],

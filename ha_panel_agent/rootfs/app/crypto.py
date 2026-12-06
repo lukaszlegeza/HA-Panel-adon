@@ -20,6 +20,7 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 
+from .emergency import validate_emergency_params
 from .const import (
     ACCESS_GLOBAL,
     ACCESS_OFF,
@@ -34,6 +35,7 @@ from .const import (
     OPT_ACCESS_CUSTOM_SENTENCES,
     OPT_ACCESS_ENTITIES,
     OPT_ACCESS_HA_USERS,
+    OPT_ACCESS_EMERGENCY,
     OPT_ACCESS_LEVEL_GLOBAL,
     OPT_ACCESS_LOGS,
     OPT_ACCESS_METRICS,
@@ -622,6 +624,7 @@ class FeaturePolicySpec:
     option: str
     label_pl: str
     allowed_levels: tuple[str, ...]
+    follows_global: bool = True
 
 
 FEATURE_SPECS: dict[str, FeaturePolicySpec] = {
@@ -630,6 +633,13 @@ FEATURE_SPECS: dict[str, FeaturePolicySpec] = {
         option=OPT_ACCESS_ENTITIES,
         label_pl="Encje, usługi i automatyzacje",
         allowed_levels=(ACCESS_READ, ACCESS_READ_ACTION, ACCESS_READ_ACTION_EDIT),
+    ),
+    "emergency": FeaturePolicySpec(
+        feature="emergency",
+        option=OPT_ACCESS_EMERGENCY,
+        label_pl="Dostęp awaryjny",
+        allowed_levels=(ACCESS_OFF, ACCESS_READ_ACTION),
+        follows_global=False,
     ),
     "custom_sentences": FeaturePolicySpec(
         feature="custom_sentences",
@@ -785,6 +795,8 @@ class LocalPolicyEvaluator:
 
     def _resolve_feature(self, spec: FeaturePolicySpec) -> tuple[str, str]:
         raw = self._opts.get(spec.option, ACCESS_GLOBAL)
+        if not spec.follows_global and (raw is None or raw == ACCESS_GLOBAL):
+            return ACCESS_OFF, ACCESS_OFF  # emergency access is never inherited from the global level
         if raw is None or raw == ACCESS_GLOBAL:
             return ACCESS_GLOBAL, _clamp_level(self._global_level, spec.allowed_levels)
         if not isinstance(raw, str) or raw not in ACCESS_LEVEL_ORDER:
@@ -923,6 +935,15 @@ class LocalPolicyEvaluator:
         if method == "get_error_log":
             self.require_level("logs", ACCESS_READ, action_label="podgląd logów systemowych")
             self.require_panel_action(allowed_actions, "view_logs")
+            return
+
+        if method == "emergency":
+            try:
+                validate_emergency_params(p)
+            except ValueError as exc:
+                raise LocalPolicyError(str(exc)) from exc
+            self.require_level("emergency", ACCESS_READ_ACTION, action_label="akcje awaryjne")
+            self.require_panel_action(allowed_actions, "emergency")
             return
 
         if method == "get_host_metrics":

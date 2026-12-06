@@ -437,6 +437,7 @@
       }
 
       function computeEffective(feat) {
+        if (feat.follows_global === false) return feat.configured === "read_action" ? "read_action" : "off";
         const src = feat.configured === "global" ? state.global : feat.configured;
         return clampLevel(src, feat.allowed_levels);
       }
@@ -479,7 +480,23 @@
           group.setAttribute("role", "group");
           group.setAttribute("aria-label", feat.label);
 
-          const choices = ["global"].concat(feat.allowed_levels);
+          if (feat.follows_global === false) {
+            const sw = document.createElement("button");
+            sw.type = "button";
+            sw.className = "lvl-btn";
+            sw.setAttribute("role", "switch");
+            const on = feat.configured === "read_action";
+            sw.setAttribute("aria-checked", String(on));
+            sw.setAttribute("aria-pressed", String(on));
+            sw.textContent = on ? "Włączony" : "Wyłączony";
+            sw.addEventListener("click", function () {
+              feat.configured = on ? "off" : "read_action";
+              clearBanner();
+              renderAll();
+            });
+            group.appendChild(sw);
+          }
+          const choices = feat.follows_global === false ? [] : ["global"].concat(feat.allowed_levels);
           for (const choice of choices) {
             const btn = document.createElement("button");
             btn.type = "button";
@@ -500,7 +517,7 @@
           tdEff.className = "eff-cell";
           const badge = document.createElement("span");
           badge.className = "eff-badge eff-" + eff;
-          badge.textContent = LABELS[eff] || eff;
+          badge.textContent = feat.follows_global === false ? (eff === "read_action" ? "Włączony" : "Wyłączony") : (LABELS[eff] || eff);
           tdEff.appendChild(badge);
 
           tr.appendChild(tdInfo);

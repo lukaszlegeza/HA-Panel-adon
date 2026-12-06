@@ -48,6 +48,7 @@ from .custom_sentences import (
     read_custom_sentences_file,
     write_custom_sentences_file,
 )
+from .emergency import run_emergency, validate_emergency_params
 from .ha_bridge import HABridgeError, HomeAssistantBridge
 from .host_metrics import collect_host_metrics
 from .state_store import CredentialsStore, PairedCredentials, hash_pairing_code, migrate_legacy_options
@@ -282,6 +283,8 @@ class HAPanelAddonAgent:
                 str(params["path"]),
                 params.get("json_body"),
             )
+        if method == "emergency":
+            return await run_emergency(self.bridge, ha_session, validate_emergency_params(params))
         if method == "supervisor_action":
             return await self.bridge.supervisor_action(
                 ha_session,

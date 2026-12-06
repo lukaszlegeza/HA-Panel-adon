@@ -1,7 +1,7 @@
 """Constants for the HA Panel Agent Home Assistant Add-on."""
 
 ADDON_NAME = "ha_panel_agent"
-ADDON_VERSION = "0.3.12"
+ADDON_VERSION = "0.3.13"
 AGENT_VERSION_HEADER = f"addon-{ADDON_VERSION}"
 
 DEFAULT_OPTIONS_PATH = "/data/options.json"
@@ -41,6 +41,7 @@ OPT_ACCESS_AI_MODELS = "access_ai_models"
 OPT_ACCESS_LOGS = "access_logs"
 OPT_ACCESS_METRICS = "access_metrics"
 OPT_ACCESS_HA_USERS = "access_ha_users"
+OPT_ACCESS_EMERGENCY = "access_emergency"
 
 ACCESS_OPTION_KEYS = frozenset(
     {
@@ -53,6 +54,7 @@ ACCESS_OPTION_KEYS = frozenset(
         OPT_ACCESS_LOGS,
         OPT_ACCESS_METRICS,
         OPT_ACCESS_HA_USERS,
+        OPT_ACCESS_EMERGENCY,
     }
 )
 

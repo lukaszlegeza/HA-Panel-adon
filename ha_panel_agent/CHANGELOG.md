@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.13
+
+- **Dostęp awaryjny** (`access_emergency`, domyślnie wyłączony, suwak w panelu bocznym; nigdy nie dziedziczy poziomu globalnego): krótka stała lista akcji dla Super Admina panelu: logi Core/Supervisora/hosta, kontrola konfiguracji, restart Core, Supervisora i hosta, lista i usunięcie wpisu integracji. Bez powłoki i bez dowolnych ścieżek Supervisora.
+
 ## 0.3.12
 
 - Podpinanie z panelu syntezy mowy (Piper) i rozpoznawania mowy (Whisper) przez integrację Wyoming. Dźwięk idzie z Home Assistant do dodatku, a dalej szyfrowanym WebSocketem do panelu; porty 10200 i 10300 nie są publikowane na hoście. Istniejące integracje Wyoming są tylko zgłaszane do panelu, dodatek ich nie zmienia.
