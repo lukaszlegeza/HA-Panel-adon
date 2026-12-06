@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.15
+
+- **Makra Jinja `custom_templates/*_pl.jinja`:** dodano komendy RPC `list_custom_templates` (odczyt, bez rekurencji, maks. 20 plików / 64 KiB na plik, wzorzec nazwy `^[a-z0-9_]{1,40}_pl\.jinja$`, bez podążania za symlinkami, z flagą `writable` informującą o możliwości zapisu) oraz `write_custom_template` (walidacja parserem Jinja2 — na najwyższym poziomie wyłącznie `{% macro %}...{% endmacro %}`, komentarze i białe znaki, zakaz `secrets`, `__`, `config.`, kontrola `expected_sha256` / `force`, usuwanie `remove_file`, zapis atomowy, automatyczne tworzenie katalogu `custom_templates` oraz przeładowanie `homeassistant.reload_custom_templates`).
+- Polityka lokalna dla `custom_templates`: odczyt wymaga poziomu `access_custom_sentences >= read`, a zapis poziomu `read_action_edit` oraz uprawnienia panelu `manage_automations`.
+- **Testowanie zdań przez WS `assist_pipeline/run`:** dodano obsługę komendy `assist_pipeline/run` w białej liście akcji WebSocket (wyłącznie etap tekstowy `start_stage="intent"` i `end_stage="intent"`, bez etapów audio `stt`/`tts`, walidacja `input.text` 1–200 znaków bez znaków sterujących oraz opcjonalnych `pipeline` i `conversation_id`, zbieranie zdarzeń subskrypcji do `run-end`/`error` z limitem 20 s i maks. 50 zdarzeń w formacie `{"events": [{"type", "data", "timestamp"}]}`). Wymaga poziomu `access_entities >= read_action` oraz uprawnienia panelu `manage_automations`.
+
 ## 0.3.14
 
 - **Instalacja integracji z GitHuba** (`access_integrations`, domyślnie wyłączone, nie dziedziczy poziomu globalnego): pobranie publicznego repozytorium github.com do `custom_components/<domena>` (bez ścieżek spoza katalogu, limity rozmiaru), lista własnych integracji. Po instalacji potrzebny restart HA.

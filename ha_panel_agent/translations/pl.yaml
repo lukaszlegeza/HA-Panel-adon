@@ -16,7 +16,7 @@ configuration:
     description: "Encje, usługi, rejestry, obszary, automatyzacje, pulpity, integracje i sterowanie dodatkami."
   access_custom_sentences:
     name: "Dostęp: Własne zdania Asystenta (custom_sentences)"
-    description: "Odczyt custom_sentences/pl/**/*.yaml oraz zapis stałego pliku custom_sentences/pl/ha_panel.yaml."
+    description: "Odczyt custom_sentences/pl/**/*.yaml, zapis ha_panel.yaml oraz makr custom_templates/*_pl.jinja."
   access_updates:
     name: "Dostęp: Aktualizacje i dodatki Supervisor"
     description: "Podgląd i instalacja aktualizacji Home Assistant Core, OS oraz dodatków Supervisor."

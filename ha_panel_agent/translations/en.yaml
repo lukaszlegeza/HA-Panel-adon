@@ -16,7 +16,7 @@ configuration:
     description: "Entities, services, registries, areas, automations, dashboards, integrations, and add-on control."
   access_custom_sentences:
     name: "Access: Assistant Custom Sentences"
-    description: "Read custom_sentences/pl/**/*.yaml and write the fixed file custom_sentences/pl/ha_panel.yaml."
+    description: "Read custom_sentences/pl/**/*.yaml, write ha_panel.yaml, and manage custom_templates/*_pl.jinja macros."
   access_updates:
     name: "Access: Updates & Supervisor Add-ons"
     description: "View and install Home Assistant Core, OS, and Supervisor add-on updates."

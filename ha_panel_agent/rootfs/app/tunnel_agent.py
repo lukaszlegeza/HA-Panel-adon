@@ -48,6 +48,11 @@ from .custom_sentences import (
     read_custom_sentences_file,
     write_custom_sentences_file,
 )
+from .custom_templates import (
+    CustomTemplatesError,
+    list_custom_templates_files,
+    write_custom_template_file,
+)
 from .emergency import run_emergency, validate_emergency_params
 from .integrations_installer import (
     IntegrationInstallError,
@@ -441,6 +446,46 @@ class HAPanelAddonAgent:
                 except Exception as second_exc:
                     reloaded = False
                     reload_error = str(second_exc or first_exc)[:250]
+            res["reloaded"] = reloaded
+            if reload_error:
+                res["reload_error"] = reload_error
+            return res
+        if method == "list_custom_templates":
+            try:
+                res = await asyncio.to_thread(
+                    list_custom_templates_files,
+                    self._ha_config_dir,
+                )
+            except CustomTemplatesError as exc:
+                raise HABridgeError(exc.code, exc.message) from exc
+            res["writable"] = policy.has_level("custom_sentences", ACCESS_READ_ACTION_EDIT)
+            return res
+        if method == "write_custom_template":
+            raw_remove = bool(params.get("remove_file", False))
+            raw_content = params.get("content")
+            if raw_remove and raw_content is None:
+                raw_content = ""
+            try:
+                res = await asyncio.to_thread(
+                    write_custom_template_file,
+                    self._ha_config_dir,
+                    name=params.get("name"),
+                    content=raw_content,
+                    expected_sha256=params.get("expected_sha256"),
+                    remove_file=raw_remove,
+                    force=bool(params.get("force", False)),
+                )
+            except CustomTemplatesError as exc:
+                raise HABridgeError(exc.code, exc.message) from exc
+
+            reloaded = False
+            reload_error = None
+            try:
+                await self.bridge.call_service(ha_session, "homeassistant", "reload_custom_templates", {})
+                reloaded = True
+            except Exception as exc:
+                reloaded = False
+                reload_error = str(exc)[:250]
             res["reloaded"] = reloaded
             if reload_error:
                 res["reload_error"] = reload_error

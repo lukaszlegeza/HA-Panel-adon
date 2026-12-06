@@ -45,6 +45,11 @@ from .const import (
     REQUEST_ID_CACHE_TTL_SECONDS,
 )
 from .custom_sentences import CustomSentencesValidationError, validate_custom_sentences_yaml
+from .custom_templates import (
+    CustomTemplatesValidationError,
+    validate_custom_template_content,
+    validate_custom_template_name,
+)
 from .state_store import migrate_legacy_options
 
 _LOGGER = logging.getLogger(__name__)
@@ -72,12 +77,14 @@ ALLOWED_UPLOAD_IMAGE_CONTENT_TYPES = frozenset({"image/png", "image/jpeg", "imag
 ALLOWED_CONFIG_FLOW_DOMAINS = frozenset({"systemmonitor"})
 ALLOWED_EXPOSE_ASSISTANTS = frozenset({"conversation", "cloud.alexa", "cloud.google_assistant"})
 MAX_EXPOSE_ENTITY_IDS = 100
+MAX_ASSIST_PIPELINE_INPUT_TEXT_CHARS = 200
 FORBIDDEN_SERVICE_DOMAINS = frozenset({"hassio", "supervisor"})
 
 _HA_SERVICE_SLUG_RE = re.compile(r"^[a-z0-9_]{1,64}$")
 _HA_ENTITY_ID_RE = re.compile(r"^[a-z0-9_]{1,64}\.[a-z0-9_]{1,128}$")
 _PIPELINE_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
 _PIPELINE_RUN_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+_CONVERSATION_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
 
 _HA_IMAGE_SERVE_RE = re.compile(
     r"^/api/image/serve/[A-Za-z0-9_-]{1,128}/(?:original|[0-9]{1,4}x[0-9]{1,4})$"
@@ -273,6 +280,68 @@ def validate_ws_command_params(command_type: str, params: Any) -> dict[str, Any]
                 "Parametr 'pipeline_run_id' dla 'assist_pipeline/pipeline_debug/get' jest nieprawidłowy."
             )
         return {"pipeline_id": pipeline_id, "pipeline_run_id": pipeline_run_id}
+
+    if command_type == "assist_pipeline/run":
+        allowed_keys = {"start_stage", "end_stage", "input", "pipeline", "conversation_id"}
+        extra = set(ws_params.keys()) - allowed_keys
+        if extra:
+            raise ValueError(
+                "Komenda 'assist_pipeline/run' otrzymała niedozwolone parametry: "
+                + ", ".join(sorted(extra))
+            )
+
+        start_stage = ws_params.get("start_stage")
+        end_stage = ws_params.get("end_stage")
+        if start_stage != "intent" or end_stage != "intent":
+            raise ValueError(
+                "Komenda 'assist_pipeline/run' dozwala wyłącznie etap tekstowy "
+                "(start_stage='intent', end_stage='intent'; etapy audio stt/tts są zabronione)."
+            )
+
+        raw_input = ws_params.get("input")
+        if not isinstance(raw_input, dict) or set(raw_input.keys()) != {"text"}:
+            raise ValueError("Parametr 'input' dla 'assist_pipeline/run' musi mieć postać {'text': str}.")
+        text = raw_input.get("text")
+        if (
+            not isinstance(text, str)
+            or _has_control_chars(text)
+            or not text.strip()
+            or len(text) > MAX_ASSIST_PIPELINE_INPUT_TEXT_CHARS
+        ):
+            raise ValueError(
+                f"Parametr 'input.text' dla 'assist_pipeline/run' musi mieć od 1 do "
+                f"{MAX_ASSIST_PIPELINE_INPUT_TEXT_CHARS} znaków bez znaków sterujących."
+            )
+
+        cleaned: dict[str, Any] = {
+            "start_stage": "intent",
+            "end_stage": "intent",
+            "input": {"text": text},
+        }
+
+        if "pipeline" in ws_params and ws_params["pipeline"] is not None:
+            pipeline = ws_params["pipeline"]
+            if (
+                not isinstance(pipeline, str)
+                or _has_control_chars(pipeline)
+                or ".." in pipeline
+                or not _PIPELINE_ID_RE.fullmatch(pipeline)
+            ):
+                raise ValueError("Parametr 'pipeline' dla 'assist_pipeline/run' jest nieprawidłowy.")
+            cleaned["pipeline"] = pipeline
+
+        if "conversation_id" in ws_params and ws_params["conversation_id"] is not None:
+            conversation_id = ws_params["conversation_id"]
+            if (
+                not isinstance(conversation_id, str)
+                or _has_control_chars(conversation_id)
+                or ".." in conversation_id
+                or not _CONVERSATION_ID_RE.fullmatch(conversation_id)
+            ):
+                raise ValueError("Parametr 'conversation_id' dla 'assist_pipeline/run' jest nieprawidłowy.")
+            cleaned["conversation_id"] = conversation_id
+
+        return cleaned
 
     if command_type == "homeassistant/expose_entity":
         expected_keys = {"assistants", "entity_ids", "should_expose"}
@@ -732,6 +801,10 @@ _WS_READ_COMMANDS_FEATURE: dict[str, str] = {
     "lovelace/config": "entities",
 }
 
+_WS_ACTION_COMMANDS_POLICY: dict[str, tuple[str, str]] = {
+    "assist_pipeline/run": ("entities", "manage_automations"),
+}
+
 _WS_WRITE_COMMANDS_FEATURE: dict[str, str] = {
     "config/area_registry/create": "entities",
     "config/area_registry/update": "entities",
@@ -983,6 +1056,15 @@ class LocalPolicyEvaluator:
                 except ValueError as exc:
                     raise LocalPolicyError(str(exc)) from exc
                 return
+            if cmd_type in _WS_ACTION_COMMANDS_POLICY:
+                feature, panel_action = _WS_ACTION_COMMANDS_POLICY[cmd_type]
+                self.require_level(feature, ACCESS_READ_ACTION, action_label=f"wykonanie ({cmd_type})")
+                self.require_panel_action(allowed_actions, panel_action)
+                try:
+                    validate_ws_command_params(cmd_type, ws_params)
+                except ValueError as exc:
+                    raise LocalPolicyError(str(exc)) from exc
+                return
             if cmd_type in _WS_WRITE_COMMANDS_FEATURE:
                 feature = _WS_WRITE_COMMANDS_FEATURE[cmd_type]
                 self.require_level(feature, ACCESS_READ_ACTION_EDIT, action_label=f"edycja ({cmd_type})")
@@ -1155,6 +1237,50 @@ class LocalPolicyEvaluator:
                 try:
                     validate_custom_sentences_yaml(raw_content, allow_sensitive=raw_allow_sens)
                 except CustomSentencesValidationError as exc:
+                    raise LocalPolicyError(exc.message, code=exc.code) from exc
+            return
+
+        if method == "list_custom_templates":
+            self.require_level("custom_sentences", ACCESS_READ, action_label="odczyt szablonów custom_templates")
+            if p:
+                raise LocalPolicyError("Komenda 'list_custom_templates' nie przyjmuje żadnych parametrów.")
+            return
+
+        if method == "write_custom_template":
+            allowed_keys = {"name", "content", "expected_sha256", "remove_file", "force"}
+            extra_keys = set(p.keys()) - allowed_keys
+            if extra_keys:
+                raise LocalPolicyError(
+                    "Komenda 'write_custom_template' nie przyjmuje nieznanych kluczy: "
+                    + ", ".join(sorted(extra_keys))
+                )
+            self.require_level(
+                "custom_sentences", ACCESS_READ_ACTION_EDIT, action_label="zapis szablonów custom_templates"
+            )
+            self.require_panel_action(allowed_actions, "manage_automations")
+            try:
+                validate_custom_template_name(p.get("name"))
+            except CustomTemplatesValidationError as exc:
+                raise LocalPolicyError(exc.message, code=exc.code) from exc
+            raw_content = p.get("content")
+            raw_remove = p.get("remove_file", False)
+            raw_force = p.get("force", False)
+            raw_exp_sha = p.get("expected_sha256")
+            if type(raw_remove) is not bool:
+                raise LocalPolicyError("Parametr 'remove_file' musi być wartością logiczną (bool).")
+            if type(raw_force) is not bool:
+                raise LocalPolicyError("Parametr 'force' musi być wartością logiczną (bool).")
+            if raw_exp_sha is not None and not isinstance(raw_exp_sha, str):
+                raise LocalPolicyError("Parametr 'expected_sha256' musi być tekstem lub null.")
+            if raw_remove:
+                if raw_content is not None and raw_content != "":
+                    raise LocalPolicyError("Usunięcie pliku (remove_file=true) wymaga pustego parametru content.")
+            else:
+                if not isinstance(raw_content, str):
+                    raise LocalPolicyError("Parametr 'content' dla write_custom_template musi być tekstem.")
+                try:
+                    validate_custom_template_content(raw_content)
+                except CustomTemplatesValidationError as exc:
                     raise LocalPolicyError(exc.message, code=exc.code) from exc
             return
 

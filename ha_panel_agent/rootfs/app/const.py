@@ -1,7 +1,7 @@
 """Constants for the HA Panel Agent Home Assistant Add-on."""
 
 ADDON_NAME = "ha_panel_agent"
-ADDON_VERSION = "0.3.14"
+ADDON_VERSION = "0.3.15"
 AGENT_VERSION_HEADER = f"addon-{ADDON_VERSION}"
 
 DEFAULT_OPTIONS_PATH = "/data/options.json"
@@ -9,6 +9,7 @@ DEFAULT_CREDENTIALS_PATH = "/data/credentials.json"
 DEFAULT_HA_CONFIG_DIR = "/homeassistant"
 AI_MODELS_STATE_FILENAME = "ai_models.json"
 CUSTOM_SENTENCES_REL_PARTS = ("custom_sentences", "pl", "ha_panel.yaml")
+CUSTOM_TEMPLATES_DIR_NAME = "custom_templates"
 
 DEFAULT_HA_CORE_API_URL = "http://supervisor/core/api"
 DEFAULT_HA_CORE_WS_URL = "ws://supervisor/core/websocket"

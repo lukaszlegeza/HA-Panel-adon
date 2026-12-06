@@ -33,6 +33,18 @@ from .crypto import (
 
 _LOGGER = logging.getLogger(__name__)
 
+ASSIST_PIPELINE_RUN_TIMEOUT_SECONDS = 20.0
+ASSIST_PIPELINE_RUN_MAX_EVENTS = 50
+
+
+def _normalize_assist_pipeline_event(ev: dict[str, Any]) -> dict[str, Any]:
+    raw_data = ev.get("data")
+    return {
+        "type": ev.get("type"),
+        "data": raw_data if isinstance(raw_data, dict) else {},
+        "timestamp": ev.get("timestamp"),
+    }
+
 
 def extract_updates(states: list[dict[str, Any]]) -> list[dict[str, Any]]:
     updates: list[dict[str, Any]] = []
@@ -88,6 +100,8 @@ class HomeAssistantBridge:
         self._bg_tasks: set[asyncio.Task[Any]] = set()
         self._allowed_config_flows: dict[str, tuple[str, float]] = {}
         self._config_flow_ttl_seconds = 600.0
+        self._assist_pipeline_timeout = ASSIST_PIPELINE_RUN_TIMEOUT_SECONDS
+        self._assist_pipeline_max_events = ASSIST_PIPELINE_RUN_MAX_EVENTS
 
     def _prune_config_flows(self, now: float | None = None) -> None:
         current = time.monotonic() if now is None else now
@@ -232,6 +246,100 @@ class HomeAssistantBridge:
         except HABridgeError:
             raise
         except (aiohttp.ClientError, TimeoutError) as exc:
+            raise HABridgeError("connection_error", f"Błąd HA Core WebSocket: {exc}") from exc
+
+    async def _ws_assist_pipeline_run(
+        self,
+        session: aiohttp.ClientSession,
+        params: dict[str, Any],
+        *,
+        timeout_seconds: float | None = None,
+        max_events: int | None = None,
+    ) -> dict[str, list[dict[str, Any]]]:
+        """Run `assist_pipeline/run` over HA WS and collect subscription events until `run-end`/`error`."""
+        limit_seconds = (
+            self._assist_pipeline_timeout
+            if timeout_seconds is None
+            else float(timeout_seconds)
+        )
+        limit_events = (
+            self._assist_pipeline_max_events
+            if max_events is None
+            else int(max_events)
+        )
+        deadline = time.monotonic() + limit_seconds
+
+        async def _recv_json(ws: Any) -> Any:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("assist_pipeline/run timeout")
+            return await asyncio.wait_for(ws.receive_json(), timeout=remaining)
+
+        try:
+            async with session.ws_connect(self._core_ws_url, timeout=limit_seconds) as ws:
+                hello = await _recv_json(ws)
+                if not isinstance(hello, dict) or hello.get("type") != "auth_required":
+                    raise HABridgeError("api_error", f"Nieoczekiwany handshake HA WS: {hello}")
+
+                await ws.send_json({"type": "auth", "access_token": self._token})
+                auth_resp = await _recv_json(ws)
+                if not isinstance(auth_resp, dict):
+                    raise HABridgeError("api_error", f"Nieoczekiwana odpowiedź auth HA WS: {auth_resp}")
+                if auth_resp.get("type") == "auth_invalid":
+                    raise HABridgeError("auth_error", str(auth_resp.get("message") or "HA WS auth_invalid"))
+                if auth_resp.get("type") != "auth_ok":
+                    raise HABridgeError("api_error", f"Nieoczekiwana odpowiedź auth HA WS: {auth_resp}")
+
+                cmd_id = 1
+                await ws.send_json({"id": cmd_id, "type": "assist_pipeline/run", **params})
+
+                events: list[dict[str, Any]] = []
+                finished = False
+
+                while True:
+                    reply = await _recv_json(ws)
+                    if not isinstance(reply, dict) or reply.get("id") != cmd_id:
+                        continue
+                    msg_type = reply.get("type")
+                    if msg_type == "result":
+                        if not reply.get("success", False):
+                            err = reply.get("error") or {}
+                            raise HABridgeError(
+                                "api_error",
+                                f"Błąd komendy HA WS 'assist_pipeline/run': {err.get('message', reply)}",
+                            )
+                        break
+                    if msg_type == "event":
+                        ev = reply.get("event")
+                        if isinstance(ev, dict) and len(events) < limit_events:
+                            norm = _normalize_assist_pipeline_event(ev)
+                            events.append(norm)
+                            if norm.get("type") in ("run-end", "error") or len(events) >= limit_events:
+                                finished = True
+
+                while not finished and len(events) < limit_events:
+                    ev_msg = await _recv_json(ws)
+                    if not isinstance(ev_msg, dict):
+                        continue
+                    if ev_msg.get("id") != cmd_id or ev_msg.get("type") != "event":
+                        continue
+                    ev = ev_msg.get("event")
+                    if not isinstance(ev, dict):
+                        continue
+                    norm = _normalize_assist_pipeline_event(ev)
+                    events.append(norm)
+                    if norm.get("type") in ("run-end", "error"):
+                        break
+
+                return {"events": events}
+        except HABridgeError:
+            raise
+        except TimeoutError as exc:
+            raise HABridgeError(
+                "connection_error",
+                f"Przekroczono limit czasu ({limit_seconds:g}s) dla komendy HA WS 'assist_pipeline/run'.",
+            ) from exc
+        except (aiohttp.ClientError, ValueError, TypeError) as exc:
             raise HABridgeError("connection_error", f"Błąd HA Core WebSocket: {exc}") from exc
 
     async def get_config(self, session: aiohttp.ClientSession) -> dict[str, Any]:
@@ -590,6 +698,8 @@ class HomeAssistantBridge:
             validated_params = validate_ws_command_params(command_type, params)
         except ValueError as exc:
             raise HABridgeError("api_error", str(exc)) from exc
+        if command_type == "assist_pipeline/run":
+            return await self._ws_assist_pipeline_run(session, validated_params)
         results = await self._ws_batch(session, [(command_type, validated_params)])
         return results[0] if results else None
 

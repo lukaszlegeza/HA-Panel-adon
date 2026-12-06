@@ -508,9 +508,14 @@ def validate_custom_sentences_yaml(
     return validated
 
 
-def _check_not_symlink(path: Path, label: str) -> None:
+def _check_not_symlink(
+    path: Path,
+    label: str,
+    *,
+    error_cls: type[Exception] = CustomSentencesSecurityError,
+) -> None:
     if os.path.islink(path):
-        raise CustomSentencesSecurityError(
+        raise error_cls(
             f"Odmowa operacji: element ścieżki '{label}' jest dowiązaniem symbolicznym (symlink)."
         )
 
@@ -607,11 +612,17 @@ def _read_regular_file_bytes(path: Path) -> bytes:
         os.close(fd)
 
 
-def _atomic_write_bytes(parent_dir: Path, dest_path: Path, data: bytes) -> None:
+def _atomic_write_bytes(
+    parent_dir: Path,
+    dest_path: Path,
+    data: bytes,
+    *,
+    error_cls: type[Exception] = CustomSentencesSecurityError,
+) -> None:
     """Atomically write bytes to `dest_path` using temp file in same directory + fsync + os.replace."""
-    _check_not_symlink(parent_dir, parent_dir.name)
+    _check_not_symlink(parent_dir, parent_dir.name, error_cls=error_cls)
     if os.path.lexists(dest_path):
-        _check_not_symlink(dest_path, dest_path.name)
+        _check_not_symlink(dest_path, dest_path.name, error_cls=error_cls)
 
     tmp_name = f".{dest_path.name}.tmp.{secrets.token_hex(8)}"
     tmp_path = parent_dir / tmp_name
@@ -629,7 +640,7 @@ def _atomic_write_bytes(parent_dir: Path, dest_path: Path, data: bytes) -> None:
         while written < len(view):
             n = os.write(fd, view[written:])
             if n <= 0:
-                raise OSError("Short write while saving custom_sentences file.")
+                raise OSError(f"Short write while saving {dest_path.name}.")
             written += n
         os.fsync(fd)
     except Exception:
@@ -647,7 +658,7 @@ def _atomic_write_bytes(parent_dir: Path, dest_path: Path, data: bytes) -> None:
     try:
         # Re-check dest_path is not a symlink right before atomic replace
         if os.path.lexists(dest_path):
-            _check_not_symlink(dest_path, dest_path.name)
+            _check_not_symlink(dest_path, dest_path.name, error_cls=error_cls)
         os.replace(tmp_path, dest_path)
     except Exception:
         try:

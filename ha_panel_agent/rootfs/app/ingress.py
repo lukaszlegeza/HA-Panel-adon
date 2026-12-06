@@ -47,8 +47,8 @@ _MAX_BODY_BYTES = 16 * 1024
 _ALLOWED_INGRESS_REMOTES = frozenset({INGRESS_PROXY_IP, f"::ffff:{INGRESS_PROXY_IP}"})
 
 _FEATURE_DESCRIPTIONS_PL: dict[str, str] = {
-    "entities": "Encje, usługi, rejestry, obszary, automatyzacje, pulpity, integracje i sterowanie dodatkami.",
-    "custom_sentences": "Odczyt custom_sentences/pl/**/*.yaml oraz zapis stałego pliku custom_sentences/pl/ha_panel.yaml.",
+    "entities": "Encje, usługi, rejestry, obszary, automatyzacje, testowanie zdań Asystenta (assist_pipeline/run), pulpity, integracje i sterowanie dodatkami.",
+    "custom_sentences": "Odczyt custom_sentences/pl/**/*.yaml, zapis custom_sentences/pl/ha_panel.yaml oraz makr custom_templates/*_pl.jinja.",
     "updates": "Podgląd i instalacja aktualizacji Home Assistant Core, OS oraz dodatków Supervisor.",
     "backups": "Podgląd konfiguracji backupów oraz tworzenie i wysyłka zaszyfrowanych kopii .enc.",
     "ai_models": "Status, przejęcie oraz podpinanie i odpinanie modelu językowego HA Panel (Ollama).",
