@@ -662,7 +662,7 @@ class HomeAssistantBridge:
                 result["data"] = {k: v for k, v in result["data"].items() if k != "options"}
             return result
         url = f"{self._supervisor_url}/{clean}"
-        is_long = clean.endswith("/update") or clean.endswith("/install") or clean.endswith("/uninstall")
+        is_long = clean.endswith("/update") or clean.endswith("/install") or clean.endswith("/uninstall") or clean == "store/repositories"
         timeout = aiohttp.ClientTimeout(total=600.0 if is_long else 60.0)
         try:
             async with session.request(

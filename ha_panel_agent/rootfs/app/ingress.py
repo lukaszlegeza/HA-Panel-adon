@@ -55,6 +55,7 @@ _FEATURE_DESCRIPTIONS_PL: dict[str, str] = {
     "logs": "Podgląd końcówki dziennika błędów Home Assistant (home-assistant.log).",
     "metrics": "Odczyt metryk sprzętowych hosta (CPU, temperatura, sieć) z /sys i /proc.",
     "emergency": "Pozwala właścicielowi panelu HA Panel (Super Admin) w razie awarii czytać logi, restartować Core, Supervisor lub host oraz usuwać wpis integracji. Domyślnie wyłączone.",
+    "integrations": "Pobieranie integracji z publicznych repozytoriów GitHub do custom_components (kod uruchamiany w HA, wymaga restartu). Domyślnie wyłączone.",
     "ha_users": "Podgląd i zarządzanie użytkownikami, osobami oraz zdjęciami profilowymi HA.",
 }
 

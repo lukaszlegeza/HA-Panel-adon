@@ -38,6 +38,9 @@ configuration:
   access_emergency:
     name: "Dostęp: Awaryjny"
     description: "Pozwala Super Adminowi panelu czytać logi, restartować Core, Supervisor i host oraz usuwać wpis integracji."
+  access_integrations:
+    name: "Dostęp: Instalacja integracji z GitHuba"
+    description: "Pobieranie integracji z publicznego GitHuba do custom_components (kod działa w HA). Domyślnie wyłączone."
   backup_encryption_key:
     name: "Lokalny klucz szyfrowania backupów (.enc)"
     description: "Hasło (min. 8 znaków) używane do szyfrowania AES-256-GCM przed wysłaniem kopii zapasowej. Nigdy nie opuszcza HA."

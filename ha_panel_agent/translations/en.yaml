@@ -38,6 +38,9 @@ configuration:
   access_emergency:
     name: "Access: Emergency"
     description: "Lets the panel Super Admin read logs, restart Core, Supervisor or host and remove an integration entry."
+  access_integrations:
+    name: "Access: Install integrations from GitHub"
+    description: "Download an integration from public GitHub into custom_components (code runs in HA). Off by default."
   backup_encryption_key:
     name: "Local Backup Encryption Key (.enc)"
     description: "Passphrase (min. 8 chars) used for client-side AES-256-GCM encryption. Never leaves your Home Assistant."

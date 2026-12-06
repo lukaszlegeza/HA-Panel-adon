@@ -46,10 +46,10 @@ _SECRET_SERVER_URL = "https://panel.example.test"
 
 
 def test_v0311_manifest_translations_docs_changelog() -> None:
-    assert ADDON_VERSION == "0.3.13"
+    assert ADDON_VERSION == "0.3.14"
 
     cfg = yaml.safe_load((ADDON_DIR / "config.yaml").read_text(encoding="utf-8"))
-    assert cfg["version"] == "0.3.13"
+    assert cfg["version"] == "0.3.14"
     assert cfg["ingress"] is True
     assert cfg["ingress_port"] == 8099
     assert cfg["panel_title"] == "HA Panel Agent"

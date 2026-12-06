@@ -49,6 +49,13 @@ from .custom_sentences import (
     write_custom_sentences_file,
 )
 from .emergency import run_emergency, validate_emergency_params
+from .integrations_installer import (
+    IntegrationInstallError,
+    install_from_zip,
+    list_installed,
+    validate_install_params,
+    zip_url,
+)
 from .ha_bridge import HABridgeError, HomeAssistantBridge
 from .host_metrics import collect_host_metrics
 from .state_store import CredentialsStore, PairedCredentials, hash_pairing_code, migrate_legacy_options
@@ -283,6 +290,24 @@ class HAPanelAddonAgent:
                 str(params["path"]),
                 params.get("json_body"),
             )
+        if method == "list_custom_integrations":
+            return {"integrations": await asyncio.to_thread(list_installed, self._ha_config_dir)}
+        if method == "install_custom_integration":
+            try:
+                q = validate_install_params(params)
+                url = zip_url(q["owner"], q["repo"], q["ref"])
+                async with ha_session.get(url, timeout=aiohttp.ClientTimeout(total=120)) as resp:
+                    if resp.status == 404:
+                        raise IntegrationInstallError("Nie znaleziono repozytorium lub gałęzi na GitHubie (czy jest publiczne?).")
+                    if resp.status >= 400:
+                        raise IntegrationInstallError(f"GitHub zwrócił HTTP {resp.status}.")
+                    blob = await resp.content.read(30 * 1024 * 1024 + 1)
+                src = {"repo": f"{q['owner']}/{q['repo']}", "ref": q["ref"]}
+                return await asyncio.to_thread(
+                    install_from_zip, blob, self._ha_config_dir, domain=q["domain"], source=src
+                )
+            except IntegrationInstallError as exc:
+                raise HABridgeError("api_error", str(exc)) from exc
         if method == "emergency":
             return await run_emergency(self.bridge, ha_session, validate_emergency_params(params))
         if method == "supervisor_action":

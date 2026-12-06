@@ -21,6 +21,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 
 from .emergency import validate_emergency_params
+from .integrations_installer import IntegrationInstallError, validate_install_params
 from .const import (
     ACCESS_GLOBAL,
     ACCESS_OFF,
@@ -36,6 +37,7 @@ from .const import (
     OPT_ACCESS_ENTITIES,
     OPT_ACCESS_HA_USERS,
     OPT_ACCESS_EMERGENCY,
+    OPT_ACCESS_INTEGRATIONS,
     OPT_ACCESS_LEVEL_GLOBAL,
     OPT_ACCESS_LOGS,
     OPT_ACCESS_METRICS,
@@ -641,6 +643,13 @@ FEATURE_SPECS: dict[str, FeaturePolicySpec] = {
         allowed_levels=(ACCESS_OFF, ACCESS_READ_ACTION),
         follows_global=False,
     ),
+    "integrations": FeaturePolicySpec(
+        feature="integrations",
+        option=OPT_ACCESS_INTEGRATIONS,
+        label_pl="Instalacja integracji z GitHuba",
+        allowed_levels=(ACCESS_OFF, ACCESS_READ, ACCESS_READ_ACTION_EDIT),
+        follows_global=False,
+    ),
     "custom_sentences": FeaturePolicySpec(
         feature="custom_sentences",
         option=OPT_ACCESS_CUSTOM_SENTENCES,
@@ -937,6 +946,19 @@ class LocalPolicyEvaluator:
             self.require_panel_action(allowed_actions, "view_logs")
             return
 
+        if method == "list_custom_integrations":
+            self.require_level("integrations", ACCESS_READ, action_label="lista własnych integracji")
+            return
+
+        if method == "install_custom_integration":
+            try:
+                validate_install_params(p)
+            except IntegrationInstallError as exc:
+                raise LocalPolicyError(str(exc)) from exc
+            self.require_level("integrations", ACCESS_READ_ACTION_EDIT, action_label="instalacja integracji z GitHuba")
+            self.require_panel_action(allowed_actions, "install_updates")
+            return
+
         if method == "emergency":
             try:
                 validate_emergency_params(p)
@@ -1007,6 +1029,13 @@ class LocalPolicyEvaluator:
                 return
             if http_method != "POST" or not _SUPERVISOR_WRITE_RE.fullmatch(subpath):
                 raise LocalPolicyError(f"Akcja Supervisor '{http_method} {subpath}' nie jest dozwolona przez agenta.")
+            if subpath == "store/repositories":
+                repo = (p.get("json_body") or {}).get("repository") if isinstance(p.get("json_body"), dict) else None
+                if not isinstance(repo, str) or not re.fullmatch(r"https://[A-Za-z0-9.\-]{1,128}(/[A-Za-z0-9._~\-]{1,100}){1,4}(\.git)?/?", repo):
+                    raise LocalPolicyError("Adres repozytorium dodatków musi być linkiem https://host/właściciel/repozytorium.")
+                self.require_level("updates", ACCESS_READ_ACTION, action_label="dodanie repozytorium dodatków")
+                self.require_panel_action(allowed_actions, "install_updates")
+                return
             is_update_or_install = subpath.endswith("/update") or subpath.endswith("/install")
             is_uninstall = subpath.endswith("/uninstall")
             if is_update_or_install:
@@ -1146,6 +1175,7 @@ _SUPERVISOR_READ_RE = re.compile(r"(store/)?addons/[a-zA-Z0-9._\-]{1,128}/info")
 _SUPERVISOR_WRITE_RE = re.compile(
     r"addons/[a-zA-Z0-9._\-]{1,128}/(start|stop|restart|update|install|uninstall)"
     r"|store/addons/[a-zA-Z0-9._\-]{1,128}/install"
+    r"|store/repositories"
 )
 
 

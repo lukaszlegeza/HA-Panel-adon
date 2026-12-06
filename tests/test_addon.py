@@ -572,9 +572,9 @@ def test_addon_v035_host_metrics_policy_and_minimal_privileges(tmp_path: Path) -
     from ha_panel_addon.const import ADDON_VERSION
     from ha_panel_addon.host_metrics import collect_host_metrics
 
-    assert ADDON_VERSION == "0.3.13"
+    assert ADDON_VERSION == "0.3.14"
     config_yaml = (ADDON_DIR / "config.yaml").read_text(encoding="utf-8")
-    assert 'version: "0.3.13"' in config_yaml
+    assert 'version: "0.3.14"' in config_yaml
     assert 'access_metrics: "global"' in config_yaml
     # Ensure NO privilege escalation was added to config.yaml!
     for forbidden in ("privileged:", "full_access: true", "host_pid: true", "devices:"):
@@ -1130,7 +1130,7 @@ def test_addon_v036_voice_assistant_ws_commands_and_strict_validation(
     from ha_panel_addon.const import ADDON_VERSION
     from ha_panel_addon.ha_bridge import HABridgeError, HomeAssistantBridge
 
-    assert ADDON_VERSION == "0.3.13"
+    assert ADDON_VERSION == "0.3.14"
     changelog = (ADDON_DIR / "CHANGELOG.md").read_text(encoding="utf-8")
     assert "## 0.3.6" in changelog
     assert "## 0.3.7" in changelog
@@ -1296,9 +1296,9 @@ def test_addon_v036_voice_assistant_ws_commands_and_strict_validation(
 def test_addon_v037_custom_sentences_manifest_docs_and_policy() -> None:
     from ha_panel_addon.const import ADDON_VERSION
 
-    assert ADDON_VERSION == "0.3.13"
+    assert ADDON_VERSION == "0.3.14"
     config_yaml = (ADDON_DIR / "config.yaml").read_text(encoding="utf-8")
-    assert 'version: "0.3.13"' in config_yaml
+    assert 'version: "0.3.14"' in config_yaml
     assert "type: homeassistant_config" in config_yaml
     assert "read_only: false" in config_yaml
     assert 'access_custom_sentences: "global"' in config_yaml
@@ -1635,3 +1635,15 @@ def test_addon_v037_custom_sentences_validation_symlinks_backup_atomic_and_reloa
 
 
 
+
+
+def test_supervisor_custom_repository_policy() -> None:
+    pol = LocalPolicyEvaluator({"read_only_mode": False, "allow_service_calls": True, "allow_remote_updates": True})
+    ok = {"method": "POST", "subpath": "store/repositories", "json_body": {"repository": "https://github.com/user/repo"}}
+    pol.assert_allowed("supervisor_action", ok)
+    for bad in ({"repository": "http://github.com/user/repo"}, {"repository": "file:///etc"}, {}, None):
+        with pytest.raises(LocalPolicyError):
+            pol.assert_allowed("supervisor_action", {**ok, "json_body": bad})
+    no_upd = LocalPolicyEvaluator({"read_only_mode": False, "allow_service_calls": True, "allow_remote_updates": False})
+    with pytest.raises(LocalPolicyError):
+        no_upd.assert_allowed("supervisor_action", ok)
