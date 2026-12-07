@@ -893,6 +893,8 @@ _WS_WRITE_COMMANDS_FEATURE: dict[str, str] = {
 }
 
 _WS_WRITE_COMMANDS_PANEL_ACTION: dict[str, str] = {
+    # Audyt O3: każda zmiana wpisu integracji wymaga manage_integrations od panelu.
+    "config_entries/update": "manage_integrations",
     "config_entries/disable": "manage_integrations",
 }
 

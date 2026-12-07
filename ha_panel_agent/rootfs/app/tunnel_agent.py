@@ -17,6 +17,7 @@ from .ai_models import AIModelsManager
 from .voice_bridge import VOICE_WS_PATH, VoiceBridge
 from .const import (
     ACCESS_READ_ACTION_EDIT,
+    ADDON_VERSION,
     AI_MODELS_STATE_FILENAME,
     AGENT_VERSION_HEADER,
     DEFAULT_HA_CONFIG_DIR,
@@ -656,6 +657,7 @@ class HAPanelAddonAgent:
             await ws.send_json(
                 {
                     "type": "heartbeat",
+                    "addon_version": ADDON_VERSION,
                     "ha_version": ha_version,
                     "location_name": location_name,
                 }
@@ -703,7 +705,10 @@ class HAPanelAddonAgent:
                     _LOGGER.info("Łączenie z tunelem HA Panel: %s", ws_url)
                     async with ext_session.ws_connect(
                         ws_url,
-                        headers={"Authorization": f"Bearer {creds.instance_secret}"},
+                        headers={
+                            "Authorization": f"Bearer {creds.instance_secret}",
+                            "X-Addon-Version": ADDON_VERSION,
+                        },
                         heartbeat=HEARTBEAT_INTERVAL_SECONDS,
                     ) as ws:
                         backoff = INITIAL_BACKOFF_SECONDS

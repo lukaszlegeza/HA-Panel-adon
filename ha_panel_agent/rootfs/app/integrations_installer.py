@@ -6,6 +6,7 @@ Gated by `access_integrations` (default off, never inherited from the global lev
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import logging
@@ -47,6 +48,21 @@ def normalize_allowed_repo(entry: Any) -> str:
             f"Nieprawidłowy wpis repozytorium '{clean}'. Wymagany format: właściciel/repozytorium."
         )
     return f"{m.group(1)}/{m.group(2)}"
+
+
+def invalid_allowed_repos(raw: Any) -> list[str]:
+    """Entries of `integrations_allowed_repos` that `parse_allowed_repos` drops (shown in Ingress, audit O7)."""
+    if raw is None:
+        return []
+    if not isinstance(raw, (list, tuple)):
+        return [str(raw)[:200]]
+    bad: list[str] = []
+    for item in raw:
+        try:
+            normalize_allowed_repo(item)
+        except IntegrationInstallError:
+            bad.append(str(item)[:200])
+    return bad
 
 
 def parse_allowed_repos(raw: Any) -> tuple[str, ...]:
@@ -181,6 +197,8 @@ def install_from_zip(
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 dest.write_bytes(zf.read(info))
             manifest = json.loads((tmp / "manifest.json").read_text(encoding="utf-8"))
+            # Tag na GitHubie można przesunąć; SHA-256 archiwum mówi, co faktycznie zainstalowano (audyt O5).
+            source = {**source, "archive_sha256": hashlib.sha256(zip_bytes).hexdigest()}
             (tmp / SOURCE_FILE).write_text(json.dumps(source, ensure_ascii=False), encoding="utf-8")
             replaced = target.exists()
             if replaced:

@@ -42,6 +42,7 @@ from .crypto import (
 from .integrations_installer import (
     IntegrationInstallError,
     MAX_ALLOWED_REPOS,
+    invalid_allowed_repos,
     normalize_allowed_repo,
 )
 from .state_store import load_addon_options, migrate_legacy_options
@@ -179,6 +180,9 @@ def build_public_access_state(options: dict[str, Any] | None) -> dict[str, Any]:
         "level_labels": dict(ACCESS_LEVEL_LABELS_PL),
         "allow_ha_password_change": policy.allow_ha_password_change,
         "integrations_allowed_repos": list(policy.integrations_allowed_repos),
+        "integrations_invalid_repos": invalid_allowed_repos(
+            (options or {}).get(OPT_INTEGRATIONS_ALLOWED_REPOS)
+        ),
         "features": [
             {
                 "feature": spec.feature,

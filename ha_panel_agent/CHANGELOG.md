@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.17
+
+- **Wersja dodatku w tunelu (audyt O19):** dodatek wysyła `X-Addon-Version` przy połączeniu i `addon_version` w heartbeat, więc panel od razu pobiera aktualną politykę dostępu.
+- **Integracje (audyt O3):** `config_entries/update` (zmiana nazwy i opcji wpisu) wymaga teraz, tak jak `config_entries/disable`, akcji panelu `manage_integrations`.
+- **Integracje z GitHuba (audyt O5):** w `.ha_panel_source.json` zapisywany jest SHA-256 pobranego archiwum (`archive_sha256`).
+- **Panel boczny (audyt O7):** ostrzeżenie o nieprawidłowych wpisach w `integrations_allowed_repos`, które wcześniej były cicho pomijane.
+
 ## 0.3.16
 
 - **Ochrona urządzeń bezpieczeństwa (`access_security_devices`, K2):** dodano osobną funkcję polityki `security_devices` (`off` / `read_action`, domyślnie `off`, nigdy nie dziedziczy z `access_level_global`). Wymagana wraz z akcją panelu `control_security_devices` dla `call_service` w domenach `lock`, `alarm_control_panel`, `valve`, dla `cover` z `device_class` `garage`/`gate`/`door` (lub przy braku pewności co do `device_class` / niejednoznacznym celu — zasada fail-closed po odczycie stanu encji przez `ha_bridge`) oraz dla wywołań `homeassistant.turn_on`/`turn_off`/`toggle` skierowanych na te urządzenia.

@@ -435,6 +435,7 @@
           <div class="feat-name">Dozwolone repozytoria integracji GitHub</div>
           <div class="feat-desc">Lista dozwolonych repozytoriów (<code>integrations_allowed_repos</code>) — jedno na linię w formacie <code>właściciel/repozytorium</code>. Pusta lista wyłącza instalację integracji.</div>
           <textarea id="allowedReposInput" class="repo-textarea" placeholder="np. hacs/integration" spellcheck="false" autocomplete="off"></textarea>
+          <div id="invalidReposWarn" class="note" style="color:#b45309;display:none;"></div>
         </div>
       </div>
     </section>
@@ -641,6 +642,12 @@
           allowedReposEl.value = Array.isArray(state.integrations_allowed_repos)
             ? state.integrations_allowed_repos.join("\n")
             : "";
+          const invalidRepos = Array.isArray(state.integrations_invalid_repos) ? state.integrations_invalid_repos : [];
+          const invalidWarnEl = document.getElementById("invalidReposWarn");
+          invalidWarnEl.textContent = invalidRepos.length
+            ? "Pominięto nieprawidłowe wpisy (oczekiwano właściciel/repozytorium): " + invalidRepos.join(", ") + ". Zapis usunie je z listy."
+            : "";
+          invalidWarnEl.style.display = invalidRepos.length ? "block" : "none";
           renderAll();
           saveBtn.disabled = false;
         } catch (err) {
