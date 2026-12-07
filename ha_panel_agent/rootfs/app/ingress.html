@@ -279,6 +279,49 @@
       border-color: var(--danger-border);
       color: var(--danger-text);
     }
+    .extra-list {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .extra-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding-bottom: 12px;
+      border-bottom: 1px solid var(--border);
+    }
+    .extra-row:last-child {
+      padding-bottom: 0;
+      border-bottom: none;
+    }
+    .extra-info {
+      flex: 1 1 320px;
+    }
+    .extra-ctrl {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .repo-textarea {
+      width: 100%;
+      min-height: 78px;
+      margin-top: 8px;
+      padding: 8px 10px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface-alt);
+      color: var(--text);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.84rem;
+      resize: vertical;
+    }
+    .repo-textarea:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
     @media (min-width: 861px) {
       .btn-group { flex-wrap: nowrap; }
       .btn-group button { white-space: nowrap; padding-left: 8px; padding-right: 8px; }
@@ -320,7 +363,7 @@
         <h1><img alt="" width="32" height="32" style="vertical-align:middle;border-radius:6px;margin-right:10px" src="data:image/png;base64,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">HA Panel Agent — Poziomy dostępu</h1>
         <p class="subtitle">Lokalna polityka uprawnień dodatku. Zmiany obowiązują natychmiast po restarcie.</p>
       </div>
-      <span class="ver" id="addonVersion">v0.3.11</span>
+      <span class="ver" id="addonVersion">v0.3.16</span>
     </section>
 
     <div id="statusBanner" class="banner" role="status" aria-live="polite"></div>
@@ -375,9 +418,30 @@
       </table>
     </section>
 
+    <section class="card">
+      <h2 class="section-title">Dodatkowe zabezpieczenia</h2>
+      <div class="extra-list">
+        <div class="extra-row">
+          <div class="extra-info">
+            <div class="feat-name">Zmiana haseł użytkowników Home Assistant</div>
+            <div class="feat-desc">Zezwala na zmianę hasła kont HA przez panel (<code>allow_ha_password_change</code>). Wymaga także opcji „Użytkownicy HA” na poziomie „Odczyt, akcja i edycja”. Domyślnie wyłączone.</div>
+          </div>
+          <div class="extra-ctrl">
+            <button type="button" class="lvl-btn" id="pwChangeSwitch" role="switch" aria-checked="false" aria-pressed="false">Wyłączony</button>
+            <span class="eff-badge eff-off" id="pwChangeBadge">Wyłączony</span>
+          </div>
+        </div>
+        <div class="extra-row" style="display:block;">
+          <div class="feat-name">Dozwolone repozytoria integracji GitHub</div>
+          <div class="feat-desc">Lista dozwolonych repozytoriów (<code>integrations_allowed_repos</code>) — jedno na linię w formacie <code>właściciel/repozytorium</code>. Pusta lista wyłącza instalację integracji.</div>
+          <textarea id="allowedReposInput" class="repo-textarea" placeholder="np. hacs/integration" spellcheck="false" autocomplete="off"></textarea>
+        </div>
+      </div>
+    </section>
+
     <section class="card actions">
       <div class="note">
-        Panel zmienia wyłącznie poziomy <code>access_*</code>. Pozostałe ustawienia (adres serwera, kod parowania, klucz backupów, SSL) są zachowywane bez zmian i pozostają ukryte.
+        Panel zmienia wyłącznie lokalną politykę dostępu (<code>access_*</code>, <code>allow_ha_password_change</code>, <code>integrations_allowed_repos</code>). Pozostałe ustawienia (adres serwera, kod parowania, klucz backupów, SSL) są zachowywane bez zmian i pozostają ukryte.
       </div>
       <button type="button" class="save-btn" id="saveBtn" disabled>Zapisz i zrestartuj</button>
     </section>
@@ -403,6 +467,9 @@
       const bannerEl = document.getElementById("statusBanner");
       const globalEl = document.getElementById("globalButtons");
       const bodyEl = document.getElementById("featuresBody");
+      const pwSwitchEl = document.getElementById("pwChangeSwitch");
+      const pwBadgeEl = document.getElementById("pwChangeBadge");
+      const allowedReposEl = document.getElementById("allowedReposInput");
       const saveBtn = document.getElementById("saveBtn");
 
       function apiUrl(relPath) {
@@ -436,8 +503,20 @@
         return best;
       }
 
+      function isBinarySwitch(feat) {
+        return (
+          feat.follows_global === false &&
+          Array.isArray(feat.allowed_levels) &&
+          feat.allowed_levels.length === 2 &&
+          feat.allowed_levels[0] === "off" &&
+          feat.allowed_levels[1] === "read_action"
+        );
+      }
+
       function computeEffective(feat) {
-        if (feat.follows_global === false) return feat.configured === "read_action" ? "read_action" : "off";
+        if (feat.follows_global === false) {
+          return clampLevel(feat.configured, feat.allowed_levels);
+        }
         const src = feat.configured === "global" ? state.global : feat.configured;
         return clampLevel(src, feat.allowed_levels);
       }
@@ -480,7 +559,8 @@
           group.setAttribute("role", "group");
           group.setAttribute("aria-label", feat.label);
 
-          if (feat.follows_global === false) {
+          const binarySwitch = isBinarySwitch(feat);
+          if (binarySwitch) {
             const sw = document.createElement("button");
             sw.type = "button";
             sw.className = "lvl-btn";
@@ -496,7 +576,9 @@
             });
             group.appendChild(sw);
           }
-          const choices = feat.follows_global === false ? [] : ["global"].concat(feat.allowed_levels);
+          const choices = binarySwitch
+            ? []
+            : (feat.follows_global === false ? feat.allowed_levels.slice() : ["global"].concat(feat.allowed_levels));
           for (const choice of choices) {
             const btn = document.createElement("button");
             btn.type = "button";
@@ -517,7 +599,7 @@
           tdEff.className = "eff-cell";
           const badge = document.createElement("span");
           badge.className = "eff-badge eff-" + eff;
-          badge.textContent = feat.follows_global === false ? (eff === "read_action" ? "Włączony" : "Wyłączony") : (LABELS[eff] || eff);
+          badge.textContent = binarySwitch ? (eff === "read_action" ? "Włączony" : "Wyłączony") : (LABELS[eff] || eff);
           tdEff.appendChild(badge);
 
           tr.appendChild(tdInfo);
@@ -527,11 +609,21 @@
         }
       }
 
+      function renderExtras() {
+        const pwOn = Boolean(state.allow_ha_password_change);
+        pwSwitchEl.setAttribute("aria-checked", String(pwOn));
+        pwSwitchEl.setAttribute("aria-pressed", String(pwOn));
+        pwSwitchEl.textContent = pwOn ? "Włączony" : "Wyłączony";
+        pwBadgeEl.className = "eff-badge " + (pwOn ? "eff-read_action" : "eff-off");
+        pwBadgeEl.textContent = pwOn ? "Włączony" : "Wyłączony";
+      }
+
       function renderAll() {
         if (!state) return;
         versionEl.textContent = "v" + state.addon_version;
         renderGlobal();
         renderFeatures();
+        renderExtras();
         saveBtn.disabled = saving;
       }
 
@@ -546,6 +638,9 @@
             throw new Error("HTTP " + resp.status);
           }
           state = await resp.json();
+          allowedReposEl.value = Array.isArray(state.integrations_allowed_repos)
+            ? state.integrations_allowed_repos.join("\n")
+            : "";
           renderAll();
           saveBtn.disabled = false;
         } catch (err) {
@@ -559,7 +654,16 @@
         saveBtn.disabled = true;
         clearBanner();
 
-        const payload = { access_level_global: state.global };
+        const repos = allowedReposEl.value
+          .split(/\r?\n/)
+          .map(function (line) { return line.trim(); })
+          .filter(function (line) { return line.length > 0; });
+
+        const payload = {
+          access_level_global: state.global,
+          allow_ha_password_change: Boolean(state.allow_ha_password_change),
+          integrations_allowed_repos: repos
+        };
         for (const feat of state.features) {
           payload[feat.option] = feat.configured;
         }
@@ -590,6 +694,13 @@
         }
       }
 
+      pwSwitchEl.addEventListener("click", function () {
+        if (!state) return;
+        state.allow_ha_password_change = !Boolean(state.allow_ha_password_change);
+        clearBanner();
+        renderExtras();
+      });
+      allowedReposEl.addEventListener("input", clearBanner);
       saveBtn.addEventListener("click", saveState);
       loadState();
     })();

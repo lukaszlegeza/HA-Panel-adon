@@ -54,22 +54,38 @@ def test_rejects_bad_archives(tmp_path) -> None:
 
 def test_validate_params() -> None:
     ok = validate_install_params({"repo": "https://github.com/user/my-integ", "ref": "v1.0"})
-    assert ok["owner"] == "user" and ok["repo"] == "my-integ"
-    assert validate_install_params({"repo": "user/repo.name"})["ref"] is None
-    for bad in ({"repo": "https://evil.com/u/r"}, {"repo": "u/r", "ref": "../x"}, {"repo": "u/r", "x": 1}, {"repo": 5}, {"repo": "u/r", "domain": "A/b"}):
+    assert ok["owner"] == "user" and ok["repo"] == "my-integ" and ok["ref"] == "v1.0"
+    sha = "0123456789abcdef0123456789abcdef01234567"
+    ok_sha = validate_install_params({"repo": "user/repo.name", "ref": sha.upper()})
+    assert ok_sha["ref"] == sha
+    for bad in (
+        {"repo": "user/repo.name"},
+        {"repo": "user/repo.name", "ref": ""},
+        {"repo": "user/repo.name", "ref": "main"},
+        {"repo": "user/repo.name", "ref": "HEAD"},
+        {"repo": "https://evil.com/u/r", "ref": "v1.0"},
+        {"repo": "u/r", "ref": "../x"},
+        {"repo": "u/r", "ref": "v1.0", "x": 1},
+        {"repo": 5, "ref": "v1.0"},
+        {"repo": "u/r", "ref": "v1.0", "domain": "A/b"},
+    ):
         with pytest.raises(IntegrationInstallError):
             validate_install_params(bad)
 
 
 def test_access_switch_default_off() -> None:
-    rpc = {"repo": "user/repo"}
+    rpc = {"repo": "user/repo", "ref": "v1.0.0"}
     off = LocalPolicyEvaluator({"access_level_global": "read_action_edit"})
     with pytest.raises(LocalPolicyError):
         off.assert_allowed("list_custom_integrations", {})
-    on = LocalPolicyEvaluator({"access_integrations": "read_action_edit"})
+    on = LocalPolicyEvaluator(
+        {"access_integrations": "read_action_edit", "integrations_allowed_repos": ["user/repo"]}
+    )
     on.assert_allowed("list_custom_integrations", {})
-    on.assert_allowed("install_custom_integration", rpc, allowed_actions={"install_updates"})
-    ro = LocalPolicyEvaluator({"access_integrations": "read"})
+    on.assert_allowed("install_custom_integration", rpc, allowed_actions=["install_integrations"])
+    ro = LocalPolicyEvaluator(
+        {"access_integrations": "read", "integrations_allowed_repos": ["user/repo"]}
+    )
     ro.assert_allowed("list_custom_integrations", {})
     with pytest.raises(LocalPolicyError):
-        ro.assert_allowed("install_custom_integration", rpc, allowed_actions={"install_updates"})
+        ro.assert_allowed("install_custom_integration", rpc, allowed_actions=["install_integrations"])

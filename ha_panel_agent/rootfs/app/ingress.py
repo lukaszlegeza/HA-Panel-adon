@@ -30,12 +30,19 @@ from .const import (
     INGRESS_CSRF_VALUE,
     INGRESS_PROXY_IP,
     OPT_ACCESS_LEVEL_GLOBAL,
+    OPT_ALLOW_HA_PASSWORD_CHANGE,
+    OPT_INTEGRATIONS_ALLOWED_REPOS,
 )
 from .crypto import (
     ACCESS_LEVEL_LABELS_PL,
     FEATURE_SPECS,
     GLOBAL_ALLOWED_LEVELS,
     LocalPolicyEvaluator,
+)
+from .integrations_installer import (
+    IntegrationInstallError,
+    MAX_ALLOWED_REPOS,
+    normalize_allowed_repo,
 )
 from .state_store import load_addon_options, migrate_legacy_options
 
@@ -50,14 +57,23 @@ _FEATURE_DESCRIPTIONS_PL: dict[str, str] = {
     "entities": "Encje, usługi, rejestry, obszary, automatyzacje, testowanie zdań Asystenta (assist_pipeline/run), pulpity, integracje i sterowanie dodatkami.",
     "custom_sentences": "Odczyt custom_sentences/pl/**/*.yaml, zapis custom_sentences/pl/ha_panel.yaml oraz makr custom_templates/*_pl.jinja.",
     "updates": "Podgląd i instalacja aktualizacji Home Assistant Core, OS oraz dodatków Supervisor.",
-    "backups": "Podgląd konfiguracji backupów oraz tworzenie i wysyłka zaszyfrowanych kopii .enc.",
+    "backups": "Podgląd i edycja konfiguracji backupów oraz tworzenie i wysyłka zaszyfrowanych kopii .enc.",
     "ai_models": "Status, przejęcie oraz podpinanie i odpinanie modelu językowego HA Panel (Ollama).",
     "logs": "Podgląd końcówki dziennika błędów Home Assistant (home-assistant.log).",
     "metrics": "Odczyt metryk sprzętowych hosta (CPU, temperatura, sieć) z /sys i /proc.",
     "emergency": "Pozwala właścicielowi panelu HA Panel (Super Admin) w razie awarii czytać logi, restartować Core, Supervisor lub host oraz usuwać wpis integracji. Domyślnie wyłączone.",
-    "integrations": "Pobieranie integracji z publicznych repozytoriów GitHub do custom_components (kod uruchamiany w HA, wymaga restartu). Domyślnie wyłączone.",
-    "ha_users": "Podgląd i zarządzanie użytkownikami, osobami oraz zdjęciami profilowymi HA.",
+    "security_devices": "Sterowanie zamkami (lock), alarmami (alarm_control_panel), zaworami (valve) oraz bramami i drzwiami garażowymi (cover: garage/gate/door). Domyślnie wyłączone.",
+    "integrations": "Pobieranie integracji z dozwolonych repozytoriów GitHub (wymaga tagu lub 40-znakowego SHA oraz wpisu na liście). Domyślnie wyłączone.",
+    "ha_users": "Podgląd i zarządzanie użytkownikami, osobami oraz zdjęciami profilowymi HA (zmiana hasła wymaga osobnego suwaka).",
 }
+
+INGRESS_EXTRA_POLICY_OPTION_KEYS = frozenset(
+    {
+        OPT_ALLOW_HA_PASSWORD_CHANGE,
+        OPT_INTEGRATIONS_ALLOWED_REPOS,
+    }
+)
+INGRESS_ALLOWED_OPTION_KEYS = ACCESS_OPTION_KEYS | INGRESS_EXTRA_POLICY_OPTION_KEYS
 
 INGRESS_ACCESS_SCHEMA: dict[str, tuple[str, ...]] = {
     OPT_ACCESS_LEVEL_GLOBAL: GLOBAL_ALLOWED_LEVELS,
@@ -105,20 +121,43 @@ def has_valid_csrf_header(headers: Mapping[str, str] | None) -> bool:
     return False
 
 
-def validate_access_options_payload(payload: Any) -> dict[str, str]:
-    """Validate an Ingress save payload: only `access_*` keys and schema-allowed string values."""
+def validate_access_options_payload(payload: Any) -> dict[str, Any]:
+    """Validate an Ingress save payload: only local policy keys (`access_*`, `allow_ha_password_change`, `integrations_allowed_repos`)."""
     if not isinstance(payload, dict) or not payload:
-        raise ValueError("Wymagany jest niepusty obiekt JSON z opcjami access_*.")
+        raise ValueError("Wymagany jest niepusty obiekt JSON z opcjami polityki dostępu.")
 
-    forbidden_keys = sorted(set(payload.keys()) - ACCESS_OPTION_KEYS)
+    forbidden_keys = sorted(set(payload.keys()) - INGRESS_ALLOWED_OPTION_KEYS)
     if forbidden_keys:
         raise ValueError(
-            "Dozwolona jest zmiana wyłącznie opcji access_*. Odrzucono klucze: "
+            "Dozwolona jest zmiana wyłącznie opcji polityki dostępu. Odrzucono klucze: "
             + ", ".join(forbidden_keys)
         )
 
-    validated: dict[str, str] = {}
+    validated: dict[str, Any] = {}
     for key, val in payload.items():
+        if key == OPT_ALLOW_HA_PASSWORD_CHANGE:
+            if type(val) is not bool:
+                raise ValueError(f"Opcja '{key}' musi być wartością logiczną (bool).")
+            validated[key] = val
+            continue
+        if key == OPT_INTEGRATIONS_ALLOWED_REPOS:
+            if not isinstance(val, list):
+                raise ValueError(f"Opcja '{key}' musi być listą repozytoriów 'właściciel/repozytorium'.")
+            if len(val) > MAX_ALLOWED_REPOS:
+                raise ValueError(f"Lista '{key}' może zawierać maksymalnie {MAX_ALLOWED_REPOS} pozycji.")
+            cleaned_repos: list[str] = []
+            seen: set[str] = set()
+            for item in val:
+                try:
+                    norm = normalize_allowed_repo(item)
+                except IntegrationInstallError as exc:
+                    raise ValueError(str(exc)) from exc
+                low = norm.lower()
+                if low not in seen:
+                    seen.add(low)
+                    cleaned_repos.append(norm)
+            validated[key] = cleaned_repos
+            continue
         allowed = INGRESS_ACCESS_SCHEMA.get(key)
         if allowed is None:
             raise ValueError(f"Nieznana opcja '{key}'.")
@@ -131,13 +170,15 @@ def validate_access_options_payload(payload: Any) -> dict[str, str]:
 
 
 def build_public_access_state(options: dict[str, Any] | None) -> dict[str, Any]:
-    """Build sanitized JSON state for the Ingress UI containing ONLY access levels (zero secrets)."""
+    """Build sanitized JSON state for the Ingress UI containing ONLY local policy options (zero secrets)."""
     policy = LocalPolicyEvaluator(options)
     return {
         "addon_version": ADDON_VERSION,
         "global": policy.global_level,
         "global_allowed_levels": list(GLOBAL_ALLOWED_LEVELS),
         "level_labels": dict(ACCESS_LEVEL_LABELS_PL),
+        "allow_ha_password_change": policy.allow_ha_password_change,
+        "integrations_allowed_repos": list(policy.integrations_allowed_repos),
         "features": [
             {
                 "feature": spec.feature,

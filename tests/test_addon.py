@@ -535,7 +535,7 @@ def test_local_policy_allows_integration_config_lovelace_save_and_supervisor_inf
     policy_rw.assert_allowed(
         "ws_command",
         {"command_type": "config_entries/disable"},
-        allowed_actions=["control_entities"],
+        allowed_actions=["manage_integrations"],
     )
     # Lovelace save for automatic entity_id propagation
     policy_rw.assert_allowed(
@@ -572,13 +572,15 @@ def test_addon_v035_host_metrics_policy_and_minimal_privileges(tmp_path: Path) -
     from ha_panel_addon.const import ADDON_VERSION
     from ha_panel_addon.host_metrics import collect_host_metrics
 
-    assert ADDON_VERSION == "0.3.15"
+    assert ADDON_VERSION == "0.3.16"
     config_yaml = (ADDON_DIR / "config.yaml").read_text(encoding="utf-8")
-    assert 'version: "0.3.15"' in config_yaml
+    assert 'version: "0.3.16"' in config_yaml
     assert 'access_metrics: "global"' in config_yaml
     # Ensure NO privilege escalation was added to config.yaml!
-    for forbidden in ("privileged:", "full_access: true", "host_pid: true", "devices:"):
-        assert forbidden not in config_yaml
+    import re
+
+    for forbidden in (r"^\s*privileged:", r"^\s*full_access:\s*true", r"^\s*host_pid:\s*true", r"^\s*devices:"):
+        assert not re.search(forbidden, config_yaml, re.M), forbidden
 
     # 1. Mock sysfs + procfs WITH thermal zone -> collects temperature + RAM/load/net/uptime
     sys_dir = tmp_path / "sys"
@@ -1130,7 +1132,7 @@ def test_addon_v036_voice_assistant_ws_commands_and_strict_validation(
     from ha_panel_addon.const import ADDON_VERSION
     from ha_panel_addon.ha_bridge import HABridgeError, HomeAssistantBridge
 
-    assert ADDON_VERSION == "0.3.15"
+    assert ADDON_VERSION == "0.3.16"
     changelog = (ADDON_DIR / "CHANGELOG.md").read_text(encoding="utf-8")
     assert "## 0.3.6" in changelog
     assert "## 0.3.7" in changelog
@@ -1296,9 +1298,9 @@ def test_addon_v036_voice_assistant_ws_commands_and_strict_validation(
 def test_addon_v037_custom_sentences_manifest_docs_and_policy() -> None:
     from ha_panel_addon.const import ADDON_VERSION
 
-    assert ADDON_VERSION == "0.3.15"
+    assert ADDON_VERSION == "0.3.16"
     config_yaml = (ADDON_DIR / "config.yaml").read_text(encoding="utf-8")
-    assert 'version: "0.3.15"' in config_yaml
+    assert 'version: "0.3.16"' in config_yaml
     assert "type: homeassistant_config" in config_yaml
     assert "read_only: false" in config_yaml
     assert 'access_custom_sentences: "global"' in config_yaml

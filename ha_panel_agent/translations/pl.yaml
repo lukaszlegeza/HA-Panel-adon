@@ -22,7 +22,7 @@ configuration:
     description: "Podgląd i instalacja aktualizacji Home Assistant Core, OS oraz dodatków Supervisor."
   access_backups:
     name: "Dostęp: Kopie zapasowe"
-    description: "Podgląd konfiguracji backupów oraz tworzenie i wysyłka zaszyfrowanych kopii .enc."
+    description: "Podgląd i edycja konfiguracji backupów oraz tworzenie i wysyłka zaszyfrowanych kopii .enc."
   access_ai_models:
     name: "Dostęp: Modele AI"
     description: "Status, przejęcie oraz podpinanie i odpinanie modelu językowego HA Panel (Ollama)."
@@ -34,13 +34,22 @@ configuration:
     description: "Odczyt metryk sprzętowych hosta (CPU, temperatura, sieć) z /sys i /proc."
   access_ha_users:
     name: "Dostęp: Użytkownicy Home Assistant"
-    description: "Podgląd i zarządzanie użytkownikami, osobami oraz zdjęciami profilowymi HA."
+    description: "Podgląd i zarządzanie użytkownikami, osobami i zdjęciami HA (zmiana hasła ma osobny suwak)."
   access_emergency:
     name: "Dostęp: Awaryjny"
     description: "Pozwala Super Adminowi panelu czytać logi, restartować Core, Supervisor i host oraz usuwać wpis integracji."
   access_integrations:
     name: "Dostęp: Instalacja integracji z GitHuba"
-    description: "Pobieranie integracji z publicznego GitHuba do custom_components (kod działa w HA). Domyślnie wyłączone."
+    description: "Instalacja z dozwolonych repozytoriów GitHub (wymaga tagu lub 40-znakowego SHA). Domyślnie wyłączone."
+  access_security_devices:
+    name: "Dostęp: Urządzenia bezpieczeństwa"
+    description: "Sterowanie zamkami, alarmami, zaworami oraz bramami i drzwiami garażowymi. Domyślnie wyłączone."
+  allow_ha_password_change:
+    name: "Zezwalaj na zmianę haseł użytkowników HA"
+    description: "Zezwala panelowi na zmianę hasła konta HA (wymaga również access_ha_users=read_action_edit). Domyślnie wyłączone."
+  integrations_allowed_repos:
+    name: "Dozwolone repozytoria integracji GitHub"
+    description: "Lista właściciel/repozytorium dozwolonych do instalacji. Pusta lista wyłącza instalację."
   backup_encryption_key:
     name: "Lokalny klucz szyfrowania backupów (.enc)"
     description: "Hasło (min. 8 znaków) używane do szyfrowania AES-256-GCM przed wysłaniem kopii zapasowej. Nigdy nie opuszcza HA."

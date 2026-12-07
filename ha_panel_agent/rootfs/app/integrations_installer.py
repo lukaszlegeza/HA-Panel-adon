@@ -8,26 +8,76 @@ from __future__ import annotations
 
 import io
 import json
+import logging
 import re
 import shutil
 import zipfile
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+_LOGGER = logging.getLogger(__name__)
+
 MAX_ZIP_BYTES = 30 * 1024 * 1024
 MAX_UNPACKED_BYTES = 100 * 1024 * 1024
 MAX_FILES = 3000
+MAX_ALLOWED_REPOS = 100
 SOURCE_FILE = ".ha_panel_source.json"
 
 _OWNER_RE = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})"
 _REPO_RE = r"[A-Za-z0-9._-]{1,100}"
 _REPO_FULL = re.compile(rf"^(?:https://github\.com/)?({_OWNER_RE})/({_REPO_RE})(?:\.git)?/?$")
-_REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$")
+_ALLOWED_REPO_RE = re.compile(rf"^({_OWNER_RE})/({_REPO_RE})$")
+_SHA40_RE = re.compile(r"^[0-9a-fA-F]{40}$")
+_TAG_RE = re.compile(r"^(?:[vV][0-9][0-9A-Za-z._-]{0,62}|[0-9]+\.[0-9][0-9A-Za-z._-]{0,60})$")
 _DOMAIN_RE = re.compile(r"^[a-z0-9_]{1,64}$")
 
 
 class IntegrationInstallError(ValueError):
     pass
+
+
+def normalize_allowed_repo(entry: Any) -> str:
+    """Validate a single `owner/repo` allowlist entry and return its trimmed form."""
+    if not isinstance(entry, str):
+        raise IntegrationInstallError("Każdy wpis listy integrations_allowed_repos musi być tekstem 'właściciel/repozytorium'.")
+    clean = entry.strip()
+    m = _ALLOWED_REPO_RE.fullmatch(clean)
+    if not m or ".." in clean:
+        raise IntegrationInstallError(
+            f"Nieprawidłowy wpis repozytorium '{clean}'. Wymagany format: właściciel/repozytorium."
+        )
+    return f"{m.group(1)}/{m.group(2)}"
+
+
+def parse_allowed_repos(raw: Any) -> tuple[str, ...]:
+    """Parse `integrations_allowed_repos` option safely (invalid entries are ignored with a warning)."""
+    if raw is None:
+        return ()
+    if not isinstance(raw, (list, tuple)):
+        _LOGGER.warning(
+            "Nieprawidłowa wartość opcji 'integrations_allowed_repos' (oczekiwano listy); instalacja wyłączona."
+        )
+        return ()
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for item in raw:
+        try:
+            norm = normalize_allowed_repo(item)
+        except IntegrationInstallError:
+            _LOGGER.warning(
+                "Zignorowano nieprawidłowy wpis w 'integrations_allowed_repos': %r.",
+                item,
+            )
+            continue
+        key = norm.lower()
+        if key not in seen:
+            seen.add(key)
+            cleaned.append(norm)
+    return tuple(cleaned)
+
+
+def is_commit_sha(ref: str) -> bool:
+    return bool(_SHA40_RE.fullmatch(ref))
 
 
 def validate_install_params(params: dict[str, Any] | None) -> dict[str, str | None]:
@@ -41,11 +91,22 @@ def validate_install_params(params: dict[str, Any] | None) -> dict[str, str | No
     m = _REPO_FULL.match(repo.strip())
     if not m or ".." in repo:
         raise IntegrationInstallError("Dozwolone są tylko repozytoria github.com w formacie właściciel/repozytorium.")
-    ref = p.get("ref")
-    if ref in (None, ""):
-        ref = None
-    elif not isinstance(ref, str) or not _REF_RE.match(ref) or ".." in ref or ref.endswith("/"):
-        raise IntegrationInstallError("Nieprawidłowa gałąź lub tag.")
+    raw_ref = p.get("ref")
+    if not isinstance(raw_ref, str) or not raw_ref.strip():
+        raise IntegrationInstallError(
+            "Wymagany jest parametr 'ref' — podaj tag wersji (np. v1.2.3) lub pełny 40-znakowy skrót SHA commita."
+        )
+    ref = raw_ref.strip()
+    if ".." in ref or "/" in ref or ref.endswith("."):
+        raise IntegrationInstallError(
+            "Nieprawidłowy parametr 'ref' — wymagany jest tag wersji (np. v1.2.3) lub 40-znakowy skrót SHA commita."
+        )
+    if _SHA40_RE.fullmatch(ref):
+        ref = ref.lower()
+    elif not _TAG_RE.fullmatch(ref):
+        raise IntegrationInstallError(
+            "Nieprawidłowy parametr 'ref' — gałęzie (np. main/HEAD) nie są dozwolone; podaj tag wersji (np. v1.2.3) lub 40-znakowy SHA."
+        )
     domain = p.get("domain")
     if domain in (None, ""):
         domain = None
@@ -55,7 +116,12 @@ def validate_install_params(params: dict[str, Any] | None) -> dict[str, str | No
 
 
 def zip_url(owner: str, repo: str, ref: str | None) -> str:
-    return f"https://codeload.github.com/{owner}/{repo}/zip/{ref or 'HEAD'}"
+    if not isinstance(ref, str) or not ref.strip():
+        raise IntegrationInstallError("Wymagany jest parametr 'ref' (tag wersji lub 40-znakowy SHA).")
+    clean_ref = ref.strip()
+    if is_commit_sha(clean_ref):
+        return f"https://codeload.github.com/{owner}/{repo}/zip/{clean_ref.lower()}"
+    return f"https://codeload.github.com/{owner}/{repo}/zip/refs/tags/{clean_ref}"
 
 
 def _find_domains(names: list[str]) -> dict[str, str]:

@@ -41,6 +41,9 @@ from .crypto import (
     compute_sha256,
     derive_session_secret,
     encrypt_backup_bytes,
+    extract_cover_target_entity_ids,
+    MAX_SECURITY_TARGET_ENTITIES,
+    extract_entity_ids_from_service_data,
 )
 from .custom_sentences import (
     CustomSentencesError,
@@ -227,6 +230,51 @@ class HAPanelAddonAgent:
 
         return creds
 
+    async def _resolve_cover_device_classes(
+        self,
+        ha_session: aiohttp.ClientSession,
+        method: str,
+        params: dict[str, Any],
+    ) -> dict[str, str | None] | None:
+        """Fetch HA `device_class` for targeted `cover.*` entities before local policy evaluation."""
+        if method != "call_service" or not isinstance(params, dict):
+            return None
+        domain = params.get("domain")
+        service_data = params.get("service_data")
+        target_eids: list[str] = []
+        if domain == "cover":
+            extracted = extract_cover_target_entity_ids(service_data)
+            if not extracted:
+                return None
+            target_eids = extracted
+        elif domain == "homeassistant" and params.get("service") in ("turn_on", "turn_off", "toggle"):
+            all_eids, invalid = extract_entity_ids_from_service_data(service_data)
+            if invalid or len(all_eids) > MAX_SECURITY_TARGET_ENTITIES:
+                return None
+            target_eids = [eid for eid in all_eids if eid.startswith("cover.")]
+            if not target_eids:
+                return None
+        else:
+            return None
+
+        if not hasattr(self.bridge, "get_state"):
+            return None
+
+        result: dict[str, str | None] = {}
+        for eid in target_eids:
+            try:
+                state = await self.bridge.get_state(ha_session, eid)
+            except Exception:
+                result[eid] = None
+                continue
+            if not isinstance(state, dict) or not state:
+                result[eid] = None
+                continue
+            attrs = state.get("attributes")
+            dc = attrs.get("device_class") if isinstance(attrs, dict) else None
+            result[eid] = dc.strip().lower() if isinstance(dc, str) and dc.strip() else None
+        return result
+
     async def handle_rpc(
         self,
         ha_session: aiohttp.ClientSession,
@@ -239,8 +287,14 @@ class HAPanelAddonAgent:
             if hasattr(self.bridge, "active_config_flow_ids")
             else None
         )
+        cover_device_classes = await self._resolve_cover_device_classes(ha_session, method, params)
         policy = LocalPolicyEvaluator(self.options, allowed_config_flow_ids=allowed_flows)
-        policy.assert_allowed(method, params, allowed_actions)
+        policy.assert_allowed(
+            method,
+            params,
+            allowed_actions,
+            cover_device_classes=cover_device_classes,
+        )
 
         if method == "get_access_policy":
             return policy.get_policy_snapshot()

@@ -11,7 +11,7 @@ import logging
 import os
 import re
 import time
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -21,7 +21,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 
 from .emergency import validate_emergency_params
-from .integrations_installer import IntegrationInstallError, validate_install_params
+from .integrations_installer import IntegrationInstallError, parse_allowed_repos, validate_install_params
 from .const import (
     ACCESS_GLOBAL,
     ACCESS_OFF,
@@ -41,7 +41,10 @@ from .const import (
     OPT_ACCESS_LEVEL_GLOBAL,
     OPT_ACCESS_LOGS,
     OPT_ACCESS_METRICS,
+    OPT_ACCESS_SECURITY_DEVICES,
     OPT_ACCESS_UPDATES,
+    OPT_ALLOW_HA_PASSWORD_CHANGE,
+    OPT_INTEGRATIONS_ALLOWED_REPOS,
     REQUEST_ID_CACHE_TTL_SECONDS,
 )
 from .custom_sentences import CustomSentencesValidationError, validate_custom_sentences_yaml
@@ -78,7 +81,15 @@ ALLOWED_CONFIG_FLOW_DOMAINS = frozenset({"systemmonitor"})
 ALLOWED_EXPOSE_ASSISTANTS = frozenset({"conversation", "cloud.alexa", "cloud.google_assistant"})
 MAX_EXPOSE_ENTITY_IDS = 100
 MAX_ASSIST_PIPELINE_INPUT_TEXT_CHARS = 200
-FORBIDDEN_SERVICE_DOMAINS = frozenset({"hassio", "supervisor"})
+FORBIDDEN_SERVICE_DOMAINS = frozenset(
+    {"hassio", "supervisor", "shell_command", "python_script", "pyscript"}
+)
+FORBIDDEN_SERVICE_PAIRS = frozenset({("homeassistant", "stop")})
+SECURITY_SERVICE_DOMAINS = frozenset({"lock", "alarm_control_panel", "valve"})
+SENSITIVE_COVER_DEVICE_CLASSES = frozenset({"garage", "gate", "door"})
+_HA_GENERIC_ENTITY_SERVICES = frozenset({"turn_on", "turn_off", "toggle"})
+_BROAD_SERVICE_TARGET_KEYS = frozenset({"area_id", "device_id", "floor_id", "label_id"})
+MAX_SECURITY_TARGET_ENTITIES = 20  # more targets: treat as sensitive without per-entity state lookups
 
 _HA_SERVICE_SLUG_RE = re.compile(r"^[a-z0-9_]{1,64}$")
 _HA_ENTITY_ID_RE = re.compile(r"^[a-z0-9_]{1,64}\.[a-z0-9_]{1,128}$")
@@ -469,7 +480,7 @@ _CONFIG_ENTRY_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 
 
 def validate_call_service_target(domain: Any, service: Any) -> tuple[str, str]:
-    """Strictly validate HA service domain & name and block hassio/supervisor domains."""
+    """Strictly validate HA service domain & name and block forbidden domains and services."""
     if (
         not isinstance(domain, str)
         or not isinstance(service, str)
@@ -483,7 +494,53 @@ def validate_call_service_target(domain: Any, service: Any) -> tuple[str, str]:
         raise ValueError(
             f"Wywoływanie usług domeny '{domain}' przez call_service jest zablokowane przez politykę lokalną."
         )
+    if (domain, service) in FORBIDDEN_SERVICE_PAIRS:
+        raise ValueError(
+            f"Wywoływanie usługi '{domain}.{service}' przez call_service jest zablokowane przez politykę lokalną."
+        )
     return domain, service
+
+
+def extract_entity_ids_from_service_data(service_data: Any) -> tuple[list[str], bool]:
+    """Extract explicit entity_ids from HA `service_data`. Returns `(entity_ids, has_wildcard_or_invalid)`."""
+    if not isinstance(service_data, dict):
+        return [], False
+    raw_eid = service_data.get("entity_id")
+    if raw_eid is None:
+        return [], False
+    raw_items: list[Any]
+    if isinstance(raw_eid, str):
+        raw_items = [part.strip() for part in raw_eid.split(",")]
+    elif isinstance(raw_eid, list):
+        raw_items = raw_eid
+    else:
+        return [], True
+    eids: list[str] = []
+    seen: set[str] = set()
+    for item in raw_items:
+        if not isinstance(item, str):
+            return [], True
+        clean = item.strip()
+        if not clean or clean.lower() == "all" or not _HA_ENTITY_ID_RE.fullmatch(clean):
+            return [], True
+        if clean not in seen:
+            seen.add(clean)
+            eids.append(clean)
+    return eids, False
+
+
+def extract_cover_target_entity_ids(service_data: Any) -> list[str] | None:
+    """Return explicit `cover.*` entity_ids if and only if targets are unambiguous; else None (treat as sensitive)."""
+    if not isinstance(service_data, dict):
+        return None
+    if any(bool(service_data.get(key)) for key in _BROAD_SERVICE_TARGET_KEYS):
+        return None
+    eids, invalid = extract_entity_ids_from_service_data(service_data)
+    if invalid or not eids or len(eids) > MAX_SECURITY_TARGET_ENTITIES:
+        return None
+    if not all(eid.startswith("cover.") for eid in eids):
+        return None
+    return eids
 
 
 def validate_adopt_params(params: dict[str, Any]) -> str:
@@ -712,6 +769,13 @@ FEATURE_SPECS: dict[str, FeaturePolicySpec] = {
         allowed_levels=(ACCESS_OFF, ACCESS_READ_ACTION),
         follows_global=False,
     ),
+    "security_devices": FeaturePolicySpec(
+        feature="security_devices",
+        option=OPT_ACCESS_SECURITY_DEVICES,
+        label_pl="Urządzenia bezpieczeństwa (zamki, alarmy, bramy, zawory)",
+        allowed_levels=(ACCESS_OFF, ACCESS_READ_ACTION),
+        follows_global=False,
+    ),
     "integrations": FeaturePolicySpec(
         feature="integrations",
         option=OPT_ACCESS_INTEGRATIONS,
@@ -803,6 +867,7 @@ _WS_READ_COMMANDS_FEATURE: dict[str, str] = {
 
 _WS_ACTION_COMMANDS_POLICY: dict[str, tuple[str, str]] = {
     "assist_pipeline/run": ("entities", "manage_automations"),
+    "backup/config/update": ("backups", "create_backup"),
 }
 
 _WS_WRITE_COMMANDS_FEATURE: dict[str, str] = {
@@ -818,7 +883,6 @@ _WS_WRITE_COMMANDS_FEATURE: dict[str, str] = {
     "config/auth_provider/homeassistant/admin_change_password": "ha_users",
     "person/create": "ha_users",
     "person/update": "ha_users",
-    "backup/config/update": "entities",
     "assist_pipeline/pipeline/create": "entities",
     "assist_pipeline/pipeline/update": "entities",
     "assist_pipeline/pipeline/delete": "entities",
@@ -826,6 +890,10 @@ _WS_WRITE_COMMANDS_FEATURE: dict[str, str] = {
     "config_entries/update": "entities",
     "config_entries/disable": "entities",
     "lovelace/config/save": "entities",
+}
+
+_WS_WRITE_COMMANDS_PANEL_ACTION: dict[str, str] = {
+    "config_entries/disable": "manage_integrations",
 }
 
 
@@ -862,6 +930,10 @@ class LocalPolicyEvaluator:
             cfg, eff = self._resolve_feature(spec)
             self._configured[feature_name] = cfg
             self._effective[feature_name] = eff
+        self._allow_ha_password_change = self._opts.get(OPT_ALLOW_HA_PASSWORD_CHANGE) is True
+        self._integrations_allowed_repos = parse_allowed_repos(
+            self._opts.get(OPT_INTEGRATIONS_ALLOWED_REPOS)
+        )
 
     def _resolve_global_level(self) -> str:
         raw = self._opts.get(OPT_ACCESS_LEVEL_GLOBAL, ACCESS_READ)
@@ -919,6 +991,14 @@ class LocalPolicyEvaluator:
     def migrated_in_memory(self) -> bool:
         return self._migrated_in_memory
 
+    @property
+    def allow_ha_password_change(self) -> bool:
+        return self._allow_ha_password_change
+
+    @property
+    def integrations_allowed_repos(self) -> tuple[str, ...]:
+        return self._integrations_allowed_repos
+
     def configured_level(self, feature: str) -> str:
         return self._configured[feature]
 
@@ -966,13 +1046,62 @@ class LocalPolicyEvaluator:
                 }
                 for name, spec in FEATURE_SPECS.items()
             },
+            "allow_ha_password_change": self._allow_ha_password_change,
+            "integrations_allowed_repos": list(self._integrations_allowed_repos),
         }
+
+    @staticmethod
+    def _is_cover_entity_sensitive(
+        entity_id: str,
+        cover_device_classes: Mapping[str, str | None] | None,
+    ) -> bool:
+        if cover_device_classes is None or entity_id not in cover_device_classes:
+            return True
+        dc = cover_device_classes[entity_id]
+        if not isinstance(dc, str) or not dc.strip():
+            return True
+        return dc.strip().lower() in SENSITIVE_COVER_DEVICE_CLASSES
+
+    @classmethod
+    def _is_sensitive_cover_call(
+        cls,
+        service_data: Any,
+        cover_device_classes: Mapping[str, str | None] | None,
+    ) -> bool:
+        target_eids = extract_cover_target_entity_ids(service_data)
+        if not target_eids:
+            return True
+        return any(cls._is_cover_entity_sensitive(eid, cover_device_classes) for eid in target_eids)
+
+    @classmethod
+    def _is_sensitive_generic_ha_call(
+        cls,
+        service: str,
+        service_data: Any,
+        cover_device_classes: Mapping[str, str | None] | None,
+    ) -> bool:
+        if service not in _HA_GENERIC_ENTITY_SERVICES:
+            return False
+        if isinstance(service_data, dict) and any(bool(service_data.get(k)) for k in _BROAD_SERVICE_TARGET_KEYS):
+            return True
+        eids, invalid = extract_entity_ids_from_service_data(service_data)
+        if invalid or len(eids) > MAX_SECURITY_TARGET_ENTITIES:
+            return True
+        for eid in eids:
+            ent_domain = eid.split(".", 1)[0]
+            if ent_domain in SECURITY_SERVICE_DOMAINS:
+                return True
+            if ent_domain == "cover" and cls._is_cover_entity_sensitive(eid, cover_device_classes):
+                return True
+        return False
 
     def assert_allowed(
         self,
         method: str,
         params: dict[str, Any] | None = None,
         allowed_actions: list[str] | None = None,
+        *,
+        cover_device_classes: Mapping[str, str | None] | None = None,
     ) -> None:
         p = params or {}
 
@@ -986,7 +1115,7 @@ class LocalPolicyEvaluator:
 
         if method == "call_service":
             try:
-                domain, _service = validate_call_service_target(p.get("domain"), p.get("service"))
+                domain, service = validate_call_service_target(p.get("domain"), p.get("service"))
             except ValueError as exc:
                 raise LocalPolicyError(str(exc)) from exc
             if domain == "update":
@@ -995,6 +1124,20 @@ class LocalPolicyEvaluator:
             elif domain == "automation":
                 self.require_level("entities", ACCESS_READ_ACTION, action_label="wywołanie usługi automatyzacji")
                 self.require_panel_action(allowed_actions, "manage_automations")
+            elif (
+                domain in SECURITY_SERVICE_DOMAINS
+                or (domain == "cover" and self._is_sensitive_cover_call(p.get("service_data"), cover_device_classes))
+                or (
+                    domain == "homeassistant"
+                    and self._is_sensitive_generic_ha_call(service, p.get("service_data"), cover_device_classes)
+                )
+            ):
+                self.require_level(
+                    "security_devices",
+                    ACCESS_READ_ACTION,
+                    action_label="sterowanie urządzeniem bezpieczeństwa",
+                )
+                self.require_panel_action(allowed_actions, "control_security_devices")
             else:
                 self.require_level("entities", ACCESS_READ_ACTION, action_label="wywołanie usługi Home Assistant")
                 self.require_panel_action(allowed_actions, "control_entities")
@@ -1025,11 +1168,47 @@ class LocalPolicyEvaluator:
 
         if method == "install_custom_integration":
             try:
-                validate_install_params(p)
+                parsed = validate_install_params(p)
             except IntegrationInstallError as exc:
                 raise LocalPolicyError(str(exc)) from exc
             self.require_level("integrations", ACCESS_READ_ACTION_EDIT, action_label="instalacja integracji z GitHuba")
-            self.require_panel_action(allowed_actions, "install_updates")
+            repo_slug = f"{parsed['owner']}/{parsed['repo']}"
+            if not self._integrations_allowed_repos:
+                raise LocalPolicyError(
+                    "Instalacja integracji z GitHuba jest wyłączona — lista dozwolonych repozytoriów "
+                    f"(opcja {OPT_INTEGRATIONS_ALLOWED_REPOS}) jest pusta.",
+                    code=ERR_PERMISSION_DENIED_LOCAL,
+                    details={
+                        "feature": "integrations",
+                        "option": OPT_INTEGRATIONS_ALLOWED_REPOS,
+                        "effective": [],
+                        "required": "non_empty_allowlist",
+                    },
+                )
+            allowed_lower = {r.lower() for r in self._integrations_allowed_repos}
+            if repo_slug.lower() not in allowed_lower:
+                raise LocalPolicyError(
+                    f"Repozytorium '{repo_slug}' nie znajduje się na liście dozwolonych repozytoriów "
+                    f"(opcja {OPT_INTEGRATIONS_ALLOWED_REPOS}).",
+                    code=ERR_PERMISSION_DENIED_LOCAL,
+                    details={
+                        "feature": "integrations",
+                        "option": OPT_INTEGRATIONS_ALLOWED_REPOS,
+                        "repo": repo_slug,
+                        "allowed_repos": list(self._integrations_allowed_repos),
+                    },
+                )
+            if allowed_actions is not None:
+                if "install_integrations" in allowed_actions:
+                    pass
+                elif "install_updates" in allowed_actions:
+                    _LOGGER.warning(
+                        "Przestarzała akcja panelu 'install_updates' użyta dla 'install_custom_integration'; "
+                        "zaktualizuj panel do uprawnienia 'install_integrations' (zgodność tymczasowa w %s).",
+                        ADDON_VERSION,
+                    )
+                else:
+                    raise LocalPolicyError("Brak uprawnienia 'install_integrations'.", code="permission_denied")
             return
 
         if method == "emergency":
@@ -1068,7 +1247,19 @@ class LocalPolicyEvaluator:
             if cmd_type in _WS_WRITE_COMMANDS_FEATURE:
                 feature = _WS_WRITE_COMMANDS_FEATURE[cmd_type]
                 self.require_level(feature, ACCESS_READ_ACTION_EDIT, action_label=f"edycja ({cmd_type})")
-                self.require_panel_action(allowed_actions, "control_entities")
+                if cmd_type == "config/auth_provider/homeassistant/admin_change_password" and not self._allow_ha_password_change:
+                    raise LocalPolicyError(
+                        f"Zmiana hasła użytkownika Home Assistant ({cmd_type}) wymaga włączenia opcji {OPT_ALLOW_HA_PASSWORD_CHANGE}.",
+                        code=ERR_PERMISSION_DENIED_LOCAL,
+                        details={
+                            "feature": "ha_users",
+                            "option": OPT_ALLOW_HA_PASSWORD_CHANGE,
+                            "effective": False,
+                            "required": True,
+                        },
+                    )
+                panel_action = _WS_WRITE_COMMANDS_PANEL_ACTION.get(cmd_type, "control_entities")
+                self.require_panel_action(allowed_actions, panel_action)
                 try:
                     validate_ws_command_params(cmd_type, ws_params)
                 except ValueError as exc:

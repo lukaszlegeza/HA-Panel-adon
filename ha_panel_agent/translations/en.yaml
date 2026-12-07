@@ -22,7 +22,7 @@ configuration:
     description: "View and install Home Assistant Core, OS, and Supervisor add-on updates."
   access_backups:
     name: "Access: Backups"
-    description: "View backup settings and create/upload encrypted .enc backups."
+    description: "View and update backup settings and create/upload encrypted .enc backups."
   access_ai_models:
     name: "Access: AI Models"
     description: "Status, adoption, and attach/detach of the HA Panel language model (Ollama)."
@@ -34,13 +34,22 @@ configuration:
     description: "Read host hardware metrics (CPU, temperature, network) from /sys and /proc."
   access_ha_users:
     name: "Access: Home Assistant Users"
-    description: "View and manage Home Assistant users, persons, and profile images."
+    description: "View and manage HA users, persons, and profile images (password change has a separate toggle)."
   access_emergency:
     name: "Access: Emergency"
     description: "Lets the panel Super Admin read logs, restart Core, Supervisor or host and remove an integration entry."
   access_integrations:
     name: "Access: Install integrations from GitHub"
-    description: "Download an integration from public GitHub into custom_components (code runs in HA). Off by default."
+    description: "Install integrations from allowlisted GitHub repos (requires tag or 40-char SHA). Off by default."
+  access_security_devices:
+    name: "Access: Security Devices"
+    description: "Control locks, alarms, valves, and garage/gate/door covers. Off by default."
+  allow_ha_password_change:
+    name: "Allow HA User Password Changes"
+    description: "Allows remote HA account password changes (also requires access_ha_users=read_action_edit). Off by default."
+  integrations_allowed_repos:
+    name: "Allowed GitHub Integration Repositories"
+    description: "Allowlist of owner/repo entries permitted for custom integration installs. Empty list disables installs."
   backup_encryption_key:
     name: "Local Backup Encryption Key (.enc)"
     description: "Passphrase (min. 8 chars) used for client-side AES-256-GCM encryption. Never leaves your Home Assistant."

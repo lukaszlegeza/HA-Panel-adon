@@ -1,5 +1,5 @@
 name: "HA Panel Agent"
-version: "0.3.15"
+version: "0.3.16"
 slug: "ha_panel_agent"
 description: "Bezpieczny agent tunelu WSS (Defense in Depth) łączący Home Assistant z platformą HA Panel bez otwierania portów."
 url: "https://github.com/lukaszlegeza/HA-Panel-adon/tree/main/ha_panel_agent"
@@ -35,6 +35,9 @@ options:
   access_ha_users: "global"
   access_emergency: "off"
   access_integrations: "off"
+  access_security_devices: "off"
+  allow_ha_password_change: false
+  integrations_allowed_repos: []
   backup_encryption_key: ""
   log_level: "info"
 schema:
@@ -52,5 +55,9 @@ schema:
   access_ha_users: "list(global|read|read_action_edit)"
   access_emergency: "list(off|read_action)"
   access_integrations: "list(off|read|read_action_edit)"
+  access_security_devices: "list(off|read_action)"
+  allow_ha_password_change: "bool"
+  integrations_allowed_repos:
+    - "str"
   backup_encryption_key: "password?"
   log_level: "list(debug|info|warning|error)"

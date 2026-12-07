@@ -80,10 +80,10 @@ def _snapshot_tree(root: Path) -> dict[str, bytes | str]:
 
 
 def test_v0310_manifest_schema_translations_docs_and_changelog() -> None:
-    assert ADDON_VERSION == "0.3.15"
+    assert ADDON_VERSION == "0.3.16"
 
     cfg = yaml.safe_load((ADDON_DIR / "config.yaml").read_text(encoding="utf-8"))
-    assert cfg["version"] == "0.3.15"
+    assert cfg["version"] == "0.3.16"
 
     options = cfg["options"]
     schema = cfg["schema"]
@@ -154,7 +154,7 @@ def test_v0310_list_custom_sentences_missing_dir_and_no_writes(tmp_path: Path) -
     assert res_no_cs == {
         "language": "pl",
         "base_dir": "custom_sentences/pl",
-        "addon_version": "0.3.15",
+        "addon_version": "0.3.16",
         "access_level": "read",
         "files": [],
         "skipped": [],
@@ -249,7 +249,7 @@ def test_v0310_list_custom_sentences_recursive_raw_sorted_and_security(
 
     assert res["language"] == "pl"
     assert res["base_dir"] == "custom_sentences/pl"
-    assert res["addon_version"] == "0.3.15"
+    assert res["addon_version"] == "0.3.16"
     assert res["access_level"] == "read"
 
     file_paths = [f["file_path"] for f in res["files"]]
@@ -416,7 +416,6 @@ def test_v0310_access_levels_matrix_every_feature_and_action(caplog: pytest.LogC
                 "params": {"assistants": ["conversation"], "entity_ids": ["light.salon"], "should_expose": True},
             },
         ),
-        ("ws_command", {"command_type": "backup/config/update", "params": {}}),
         ("ha_rest", {"method": "POST", "path": "config/automation/config/auto_1", "json_body": {"alias": "Test"}}),
         (
             "ha_rest",
@@ -502,15 +501,19 @@ def test_v0310_access_levels_matrix_every_feature_and_action(caplog: pytest.LogC
     p_bak_act = LocalPolicyEvaluator({"access_backups": "read_action"})
     p_bak_read.assert_allowed("ws_command", {"command_type": "backup/config/info"})
     p_bak_read.assert_allowed("ws_command", {"command_type": "backup/agents/info"})
-    with pytest.raises(LocalPolicyError) as e:
-        p_bak_read.assert_allowed("create_encrypted_backup", {}, _ALL_PANEL_ACTIONS)
-    assert e.value.details == {
-        "feature": "backups",
-        "option": "access_backups",
-        "effective": "read",
-        "required": "read_action",
-    }
-    p_bak_act.assert_allowed("create_encrypted_backup", {}, _ALL_PANEL_ACTIONS)
+    for m, prm in (
+        ("create_encrypted_backup", {}),
+        ("ws_command", {"command_type": "backup/config/update", "params": {}}),
+    ):
+        with pytest.raises(LocalPolicyError) as e:
+            p_bak_read.assert_allowed(m, prm, _ALL_PANEL_ACTIONS)
+        assert e.value.details == {
+            "feature": "backups",
+            "option": "access_backups",
+            "effective": "read",
+            "required": "read_action",
+        }
+        p_bak_act.assert_allowed(m, prm, _ALL_PANEL_ACTIONS)
 
     # 7. Feature: ai_models (read -> read_action_edit)
     p_ai_read = LocalPolicyEvaluator({"access_ai_models": "read"})
@@ -857,7 +860,7 @@ def test_v0310_get_access_policy_and_structured_error_wire_format(
     pol_reply = sent_frames[-1]
     assert pol_reply["ok"] is True
     res = pol_reply["result"]
-    assert res["addon_version"] == "0.3.15"
+    assert res["addon_version"] == "0.3.16"
     assert res["global"] == "read"
     assert set(res["features"].keys()) == set(FEATURE_SPECS.keys())
     assert res["features"]["custom_sentences"] == {

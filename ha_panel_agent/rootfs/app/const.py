@@ -1,7 +1,7 @@
 """Constants for the HA Panel Agent Home Assistant Add-on."""
 
 ADDON_NAME = "ha_panel_agent"
-ADDON_VERSION = "0.3.15"
+ADDON_VERSION = "0.3.16"
 AGENT_VERSION_HEADER = f"addon-{ADDON_VERSION}"
 
 DEFAULT_OPTIONS_PATH = "/data/options.json"
@@ -44,6 +44,11 @@ OPT_ACCESS_METRICS = "access_metrics"
 OPT_ACCESS_HA_USERS = "access_ha_users"
 OPT_ACCESS_EMERGENCY = "access_emergency"
 OPT_ACCESS_INTEGRATIONS = "access_integrations"
+OPT_ACCESS_SECURITY_DEVICES = "access_security_devices"
+
+# Extra local security policy options (v0.3.16+)
+OPT_ALLOW_HA_PASSWORD_CHANGE = "allow_ha_password_change"
+OPT_INTEGRATIONS_ALLOWED_REPOS = "integrations_allowed_repos"
 
 ACCESS_OPTION_KEYS = frozenset(
     {
@@ -58,6 +63,7 @@ ACCESS_OPTION_KEYS = frozenset(
         OPT_ACCESS_HA_USERS,
         OPT_ACCESS_EMERGENCY,
         OPT_ACCESS_INTEGRATIONS,
+        OPT_ACCESS_SECURITY_DEVICES,
     }
 )
 
