@@ -86,6 +86,8 @@ COVER_DEVICE_CLASSES: frozenset[str] = frozenset(
 )
 
 _IDENTIFIER_RE = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
+# Pliki zarządzane przez panel: ha_panel.yaml i pliki grup szablonu Assistant Lab (asystent_<grupa>.yaml).
+MANAGED_FILE_RE = re.compile(r"^(?:ha_panel|asystent_[a-z][a-z0-9_]{0,30})\.yaml$")
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _TEMPLATE_MARKERS = ("{{", "}}", "{%", "%}", "{#", "#}")
 
@@ -520,10 +522,22 @@ def _check_not_symlink(
         )
 
 
+def validate_managed_file_name(file_name: Any) -> str:
+    """Nazwa pliku zarządzanego (`None` = `ha_panel.yaml`); tylko `ha_panel.yaml` i `asystent_<grupa>.yaml`."""
+    if file_name is None:
+        return CUSTOM_SENTENCES_REL_PARTS[2]
+    if not isinstance(file_name, str) or not MANAGED_FILE_RE.fullmatch(file_name):
+        raise CustomSentencesValidationError(
+            "Dozwolone pliki: ha_panel.yaml lub asystent_<grupa>.yaml (małe litery, cyfry, podkreślenia)."
+        )
+    return file_name
+
+
 def _resolve_fixed_paths(
     config_root: str | Path = DEFAULT_HA_CONFIG_DIR,
     *,
     create_dirs: bool = False,
+    file_name: str | None = None,
 ) -> tuple[Path, Path, Path]:
     """Validate every component along the fixed path `<config_root>/custom_sentences/pl/ha_panel.yaml`.
 
@@ -553,13 +567,14 @@ def _resolve_fixed_paths(
             os.mkdir(cur, mode=0o755)
             _check_not_symlink(cur, part)
 
+    name = validate_managed_file_name(file_name)
     parent_dir = root / CUSTOM_SENTENCES_REL_PARTS[0] / CUSTOM_SENTENCES_REL_PARTS[1]
-    target_file = parent_dir / CUSTOM_SENTENCES_REL_PARTS[2]
-    backup_file = parent_dir / f"{CUSTOM_SENTENCES_REL_PARTS[2]}.bak"
+    target_file = parent_dir / name
+    backup_file = parent_dir / f"{name}.bak"
 
     # Verify target and backup are not symlinks (and not directories)
     if os.path.lexists(target_file):
-        _check_not_symlink(target_file, CUSTOM_SENTENCES_REL_PARTS[2])
+        _check_not_symlink(target_file, name)
         if target_file.is_dir():
             raise CustomSentencesSecurityError("Docelowa ścieżka ha_panel.yaml jest katalogiem.")
     if os.path.lexists(backup_file):
@@ -573,7 +588,7 @@ def _resolve_fixed_paths(
             "Wykryto przekierowanie ścieżki custom_sentences/pl poza katalog konfiguracji HA."
         )
     if target_file.exists():
-        expected_real_target = os.path.join(expected_real_parent, CUSTOM_SENTENCES_REL_PARTS[2])
+        expected_real_target = os.path.join(expected_real_parent, name)
         if os.path.realpath(target_file) != expected_real_target:
             raise CustomSentencesSecurityError(
                 "Wykryto przekierowanie pliku ha_panel.yaml poza dozwoloną ścieżkę."
@@ -674,12 +689,14 @@ def _sha256_hex(data: bytes) -> str:
 
 def read_custom_sentences_file(
     config_root: str | Path = DEFAULT_HA_CONFIG_DIR,
+    *,
+    file_name: str | None = None,
 ) -> dict[str, Any]:
     """Read the fixed `custom_sentences/pl/ha_panel.yaml` file (or report absence)."""
-    _parent_dir, target_file, _backup_file = _resolve_fixed_paths(config_root, create_dirs=False)
+    _parent_dir, target_file, _backup_file = _resolve_fixed_paths(config_root, create_dirs=False, file_name=file_name)
     if not os.path.lexists(target_file):
         return {
-            "file_path": "/".join(CUSTOM_SENTENCES_REL_PARTS),
+            "file_path": f"{CUSTOM_SENTENCES_BASE_DIR}/{target_file.name}",
             "exists": False,
             "content": "",
             "sha256": None,
@@ -695,7 +712,7 @@ def read_custom_sentences_file(
         ) from exc
 
     return {
-        "file_path": "/".join(CUSTOM_SENTENCES_REL_PARTS),
+        "file_path": f"{CUSTOM_SENTENCES_BASE_DIR}/{target_file.name}",
         "exists": True,
         "content": text,
         "sha256": _sha256_hex(raw),
@@ -710,6 +727,7 @@ def write_custom_sentences_file(
     allow_sensitive: bool = False,
     expected_sha256: str | None = None,
     remove_file: bool = False,
+    file_name: str | None = None,
 ) -> dict[str, Any]:
     """Validate, back up, and atomically write (or remove on undo) `custom_sentences/pl/ha_panel.yaml`.
 
@@ -727,7 +745,7 @@ def write_custom_sentences_file(
     if remove_file:
         if content != "":
             raise CustomSentencesValidationError("Usunięcie pliku (remove_file=true) wymaga pustego parametru content.")
-        parent_dir, target_file, backup_file = _resolve_fixed_paths(config_root, create_dirs=False)
+        parent_dir, target_file, backup_file = _resolve_fixed_paths(config_root, create_dirs=False, file_name=file_name)
         existed = os.path.lexists(target_file)
         if not existed:
             if expected_sha256 not in (None, ""):
@@ -735,7 +753,7 @@ def write_custom_sentences_file(
                     "Plik custom_sentences/pl/ha_panel.yaml nie istnieje już w Home Assistant (konflikt SHA-256)."
                 )
             return {
-                "file_path": "/".join(CUSTOM_SENTENCES_REL_PARTS),
+                "file_path": f"{CUSTOM_SENTENCES_BASE_DIR}/{target_file.name}",
                 "written": True,
                 "removed": False,
                 "exists": False,
@@ -754,7 +772,7 @@ def write_custom_sentences_file(
         _check_not_symlink(target_file, target_file.name)
         os.unlink(target_file)
         return {
-            "file_path": "/".join(CUSTOM_SENTENCES_REL_PARTS),
+            "file_path": f"{CUSTOM_SENTENCES_BASE_DIR}/{target_file.name}",
             "written": True,
             "removed": True,
             "exists": False,
@@ -767,7 +785,7 @@ def write_custom_sentences_file(
     validate_custom_sentences_yaml(content, allow_sensitive=allow_sensitive)
     new_bytes = content.encode("utf-8")
 
-    parent_dir, target_file, backup_file = _resolve_fixed_paths(config_root, create_dirs=True)
+    parent_dir, target_file, backup_file = _resolve_fixed_paths(config_root, create_dirs=True, file_name=file_name)
     existed = os.path.lexists(target_file)
     backup_created = False
 
@@ -789,7 +807,7 @@ def write_custom_sentences_file(
     _atomic_write_bytes(parent_dir, target_file, new_bytes)
     new_sha = _sha256_hex(new_bytes)
     return {
-        "file_path": "/".join(CUSTOM_SENTENCES_REL_PARTS),
+        "file_path": f"{CUSTOM_SENTENCES_BASE_DIR}/{target_file.name}",
         "written": True,
         "removed": False,
         "exists": True,
@@ -1008,7 +1026,7 @@ def list_custom_sentences_files(
         files.append(
             {
                 "file_path": file_path,
-                "managed_by_panel": file_path == MANAGED_CUSTOM_SENTENCES_PATH,
+                "managed_by_panel": file_path.count("/") == 2 and bool(MANAGED_FILE_RE.fullmatch(file_path.rsplit("/", 1)[-1])),
                 "size_bytes": len(raw),
                 "sha256": _sha256_hex(raw),
                 "modified_at": modified_at,

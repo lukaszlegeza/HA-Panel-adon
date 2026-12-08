@@ -51,6 +51,7 @@ from .custom_sentences import (
     CustomSentencesError,
     CustomSentencesValidationError,
     validate_custom_sentences_yaml,
+    validate_managed_file_name,
     validate_remove_items,
     validate_user_sentences_path,
 )
@@ -1399,10 +1400,14 @@ class LocalPolicyEvaluator:
 
         if method == "read_custom_sentences":
             self.require_level("custom_sentences", ACCESS_READ, action_label="odczyt własnych zdań")
-            if p:
+            if set(p.keys()) - {"file"}:
                 raise LocalPolicyError(
-                    "Komenda 'read_custom_sentences' nie przyjmuje żadnych parametrów (ścieżka jest stała)."
+                    "Komenda 'read_custom_sentences' przyjmuje tylko parametr 'file' (ha_panel.yaml lub asystent_<grupa>.yaml)."
                 )
+            try:
+                validate_managed_file_name(p.get("file"))
+            except CustomSentencesValidationError as exc:
+                raise LocalPolicyError(exc.message) from exc
             return
 
         if method == "list_custom_sentences":
@@ -1411,7 +1416,11 @@ class LocalPolicyEvaluator:
             return
 
         if method == "write_custom_sentences":
-            allowed_keys = {"content", "allow_sensitive", "expected_sha256", "remove_file"}
+            allowed_keys = {"content", "allow_sensitive", "expected_sha256", "remove_file", "file"}
+            try:
+                validate_managed_file_name(p.get("file"))
+            except CustomSentencesValidationError as exc:
+                raise LocalPolicyError(exc.message) from exc
             extra_keys = set(p.keys()) - allowed_keys
             if extra_keys:
                 raise LocalPolicyError(

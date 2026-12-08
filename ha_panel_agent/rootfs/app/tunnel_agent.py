@@ -483,7 +483,9 @@ class HAPanelAddonAgent:
             }
         if method == "read_custom_sentences":
             try:
-                data = await asyncio.to_thread(read_custom_sentences_file, self._ha_config_dir)
+                data = await asyncio.to_thread(
+                    read_custom_sentences_file, self._ha_config_dir, file_name=params.get("file")
+                )
             except CustomSentencesError as exc:
                 raise HABridgeError(exc.code, exc.message) from exc
             writable = policy.has_level("custom_sentences", ACCESS_READ_ACTION_EDIT)
@@ -510,6 +512,7 @@ class HAPanelAddonAgent:
                     allow_sensitive=bool(params.get("allow_sensitive", False)),
                     expected_sha256=params.get("expected_sha256"),
                     remove_file=bool(params.get("remove_file", False)),
+                    file_name=params.get("file"),
                 )
             except CustomSentencesError as exc:
                 raise HABridgeError(exc.code, exc.message) from exc

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.21
+
+- **Pliki grup szablonu Assistant Lab:** `read_custom_sentences` i `write_custom_sentences` przyjmują opcjonalny parametr `file`: `ha_panel.yaml` (domyślnie) albo `asystent_<grupa>.yaml` w `custom_sentences/pl/` (małe litery, cyfry, podkreślenia). Ta sama walidacja treści, kopia `<plik>.bak`, zapis atomowy i `conversation.reload`; inne nazwy i ścieżki są odrzucane.
+
 ## 0.3.20
 
 - **Usuwanie zduplikowanych zdań z własnych plików `custom_sentences/pl/**/*.yaml`:** nowa komenda `remove_custom_sentences` (`file_path` jak z `list_custom_sentences`, maks. jeden podkatalog, `expected_sha256`, `remove`: 1–50 par `intent`/`sentence`) usuwa wyłącznie wskazane zdania (puste bloki `data` i intencje znikają), wymaga istnienia każdej pary (`not_found`), zapisuje kopię `<plik>.panel.bak`, zapisuje atomowo i przeładowuje `conversation.reload`. Plik `ha_panel.yaml` jest odrzucany (`managed_file`), tak jak `..`, ścieżki absolutne, `\` i dowiązania symboliczne.
