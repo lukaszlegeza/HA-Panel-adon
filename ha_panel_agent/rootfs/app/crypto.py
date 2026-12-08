@@ -47,7 +47,13 @@ from .const import (
     OPT_INTEGRATIONS_ALLOWED_REPOS,
     REQUEST_ID_CACHE_TTL_SECONDS,
 )
-from .custom_sentences import CustomSentencesValidationError, validate_custom_sentences_yaml
+from .custom_sentences import (
+    CustomSentencesError,
+    CustomSentencesValidationError,
+    validate_custom_sentences_yaml,
+    validate_remove_items,
+    validate_user_sentences_path,
+)
 from .custom_templates import (
     CustomTemplatesValidationError,
     validate_custom_template_content,
@@ -1434,6 +1440,27 @@ class LocalPolicyEvaluator:
                     validate_custom_sentences_yaml(raw_content, allow_sensitive=raw_allow_sens)
                 except CustomSentencesValidationError as exc:
                     raise LocalPolicyError(exc.message, code=exc.code) from exc
+            return
+
+        if method in ("remove_custom_sentences", "restore_custom_sentences"):
+            allowed_keys = {"file_path", "expected_sha256"}
+            if method == "remove_custom_sentences":
+                allowed_keys.add("remove")
+            extra_keys = set(p.keys()) - allowed_keys
+            if extra_keys:
+                raise LocalPolicyError(
+                    f"Komenda '{method}' nie przyjmuje nieznanych kluczy: " + ", ".join(sorted(extra_keys))
+                )
+            self.require_level("custom_sentences", ACCESS_READ_ACTION_EDIT, action_label="zmiana własnych zdań")
+            self.require_panel_action(allowed_actions, "manage_automations")
+            try:
+                validate_user_sentences_path(p.get("file_path"))
+                if method == "remove_custom_sentences":
+                    validate_remove_items(p.get("remove"))
+            except CustomSentencesError as exc:
+                raise LocalPolicyError(exc.message, code=exc.code) from exc
+            if not isinstance(p.get("expected_sha256"), str):
+                raise LocalPolicyError("Parametr 'expected_sha256' musi być tekstem.", code="invalid_params")
             return
 
         if method == "list_custom_templates":

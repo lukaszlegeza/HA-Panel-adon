@@ -49,9 +49,9 @@ _VALID_MACRO_V2 = (
 
 
 def test_v0315_manifest_requirements_docs_ingress_and_changelog() -> None:
-    assert ADDON_VERSION == "0.3.19"
+    assert ADDON_VERSION == "0.3.20"
     cfg = yaml.safe_load((ADDON_DIR / "config.yaml").read_text(encoding="utf-8"))
-    assert cfg["version"] == "0.3.19"
+    assert cfg["version"] == "0.3.20"
 
     reqs = (ADDON_DIR / "requirements.txt").read_text(encoding="utf-8")
     assert "Jinja2" in reqs

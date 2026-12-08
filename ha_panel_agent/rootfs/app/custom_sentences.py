@@ -1030,3 +1030,238 @@ def list_custom_sentences_files(
         "total_bytes": total_bytes,
         "limits": limits_meta,
     }
+
+
+# ---------------------------------------------------------------------------
+# 0.3.20: removing sentences from user-owned `custom_sentences/pl/**/*.yaml` files + undo
+# ---------------------------------------------------------------------------
+
+PANEL_BACKUP_SUFFIX = ".panel.bak"
+USER_FILE_MAX_SEGMENTS = 2  # `<name>.yaml` or `<subdir>/<name>.yaml` below `custom_sentences/pl`
+MAX_REMOVE_ITEMS = 50
+MAX_REMOVE_INTENT_LEN = 100
+MAX_REMOVE_SENTENCE_LEN = 500
+MAX_USER_FILE_PATH_LEN = 300
+
+
+def _invalid_param(message: str) -> CustomSentencesValidationError:
+    return CustomSentencesValidationError(message, code="invalid_params")
+
+
+def validate_user_sentences_path(file_path: Any) -> tuple[str, ...]:
+    """Validate a caller-supplied path of a user file below `custom_sentences/pl` (no I/O).
+
+    Returns the path segments below `custom_sentences/pl`. The panel-managed file is refused.
+    """
+    if not isinstance(file_path, str) or not file_path:
+        raise _invalid_param("Parametr 'file_path' musi być niepustym tekstem.")
+    if (
+        len(file_path) > MAX_USER_FILE_PATH_LEN
+        or "\\" in file_path
+        or ":" in file_path
+        or file_path.startswith("/")
+        or _has_control_chars(file_path)
+    ):
+        raise _invalid_param("Niedozwolona ścieżka pliku custom_sentences.")
+    prefix = CUSTOM_SENTENCES_BASE_DIR + "/"
+    if not file_path.startswith(prefix):
+        raise _invalid_param(f"Ścieżka musi zaczynać się od '{prefix}'.")
+    segments = tuple(file_path[len(prefix):].split("/"))
+    if not 1 <= len(segments) <= USER_FILE_MAX_SEGMENTS:
+        raise _invalid_param("Dozwolony jest plik w custom_sentences/pl lub w jednym podkatalogu.")
+    for seg in segments:
+        if seg in ("", ".", "..") or seg.startswith(".") or seg != seg.strip():
+            raise _invalid_param("Niedozwolony element ścieżki pliku custom_sentences.")
+    if not segments[-1].endswith(".yaml"):
+        raise _invalid_param("Dozwolone są tylko pliki .yaml.")
+    if file_path == MANAGED_CUSTOM_SENTENCES_PATH:
+        raise CustomSentencesError(
+            "managed_file",
+            "Plik ha_panel.yaml zarządzany przez panel zmienia się komendą write_custom_sentences.",
+        )
+    return segments
+
+
+def validate_remove_items(remove: Any) -> list[tuple[str, str]]:
+    """Validate the `remove` list (1..50 `{"intent", "sentence"}`); duplicates are collapsed."""
+    if not isinstance(remove, list) or not 1 <= len(remove) <= MAX_REMOVE_ITEMS:
+        raise _invalid_param(f"Parametr 'remove' musi być listą 1–{MAX_REMOVE_ITEMS} elementów.")
+    pairs: list[tuple[str, str]] = []
+    for item in remove:
+        if not isinstance(item, dict) or set(item.keys()) != {"intent", "sentence"}:
+            raise _invalid_param("Każdy element 'remove' musi mieć dokładnie klucze 'intent' i 'sentence'.")
+        intent, sentence = item["intent"], item["sentence"]
+        if (
+            not isinstance(intent, str)
+            or not isinstance(sentence, str)
+            or not intent
+            or not sentence
+            or len(intent) > MAX_REMOVE_INTENT_LEN
+            or len(sentence) > MAX_REMOVE_SENTENCE_LEN
+        ):
+            raise _invalid_param("Pola 'intent' i 'sentence' muszą być niepustymi tekstami w limicie długości.")
+        if (intent, sentence) not in pairs:
+            pairs.append((intent, sentence))
+    return pairs
+
+
+def _validate_expected_sha(expected_sha256: Any) -> str:
+    if not isinstance(expected_sha256, str) or not _SHA256_RE.fullmatch(expected_sha256):
+        raise _invalid_param("Parametr 'expected_sha256' musi być 64-znakowym skrótem SHA-256 (hex).")
+    return expected_sha256
+
+
+def _resolve_user_file(
+    config_root: str | Path, segments: tuple[str, ...]
+) -> tuple[Path, Path, Path]:
+    """Check every path component (no symlinks, no escapes); returns `(parent, target, backup)`."""
+    root = Path(config_root)
+    if not root.exists():
+        raise CustomSentencesSecurityError(
+            f"Katalog konfiguracji Home Assistant ({root}) nie jest dostępny w kontenerze dodatku."
+        )
+    _check_not_symlink(root, str(root))
+    if not root.is_dir():
+        raise CustomSentencesSecurityError("Ścieżka katalogu konfiguracji Home Assistant nie jest katalogiem.")
+    real_root = os.path.realpath(root)
+
+    cur = root
+    for part in (*CUSTOM_SENTENCES_REL_PARTS[:-1], *segments[:-1]):
+        cur = cur / part
+        if not os.path.lexists(cur):
+            raise CustomSentencesError("not_found", "Plik custom_sentences nie istnieje w Home Assistant.")
+        _check_not_symlink(cur, part)
+        if not cur.is_dir():
+            raise CustomSentencesSecurityError(f"Element ścieżki '{part}' nie jest katalogiem.")
+    parent_dir = cur
+    expected_real_parent = os.path.join(real_root, *CUSTOM_SENTENCES_REL_PARTS[:-1], *segments[:-1])
+    if os.path.realpath(parent_dir) != expected_real_parent:
+        raise CustomSentencesSecurityError("Wykryto przekierowanie ścieżki poza custom_sentences/pl.")
+
+    target = parent_dir / segments[-1]
+    backup = parent_dir / f"{segments[-1]}{PANEL_BACKUP_SUFFIX}"
+    if not os.path.lexists(target):
+        raise CustomSentencesError("not_found", "Plik custom_sentences nie istnieje w Home Assistant.")
+    _check_not_symlink(target, segments[-1])
+    if not stat.S_ISREG(os.lstat(target).st_mode):
+        raise CustomSentencesSecurityError("Docelowa ścieżka nie jest zwykłym plikiem.")
+    if os.path.lexists(backup):
+        _check_not_symlink(backup, backup.name)
+        if not stat.S_ISREG(os.lstat(backup).st_mode):
+            raise CustomSentencesSecurityError("Ścieżka kopii zapasowej .panel.bak nie jest zwykłym plikiem.")
+    return parent_dir, target, backup
+
+
+def _read_user_file(path: Path) -> bytes:
+    raw, _mtime, reason = _read_regular_file_limited(path, max_bytes=LIST_MAX_FILE_BYTES)
+    if reason == "symlink":
+        raise CustomSentencesSecurityError("Odmowa operacji: plik jest dowiązaniem symbolicznym (symlink).")
+    if reason == "too_large":
+        raise CustomSentencesValidationError(
+            f"Plik przekracza limit {LIST_MAX_FILE_BYTES} bajtów.", code="too_large"
+        )
+    if reason is not None or raw is None:
+        raise CustomSentencesError("unreadable", "Nie można bezpiecznie odczytać pliku custom_sentences.")
+    return raw
+
+
+def remove_custom_sentences_from_file(
+    config_root: str | Path = DEFAULT_HA_CONFIG_DIR,
+    *,
+    file_path: Any,
+    expected_sha256: Any,
+    remove: Any,
+) -> dict[str, Any]:
+    """Remove exact sentences from a user `custom_sentences/pl` file (never adds anything).
+
+    Backs up the original bytes to `<file>.panel.bak` and writes atomically. Every requested
+    `(intent, sentence)` pair must exist, otherwise nothing is written (`not_found`).
+    """
+    segments = validate_user_sentences_path(file_path)
+    expected = _validate_expected_sha(expected_sha256)
+    pairs = validate_remove_items(remove)
+
+    parent_dir, target, backup = _resolve_user_file(config_root, segments)
+    raw = _read_user_file(target)
+    prev_sha = _sha256_hex(raw)
+    if prev_sha != expected:
+        raise CustomSentencesConflictError(
+            f"Plik {file_path} zmienił się w Home Assistant od czasu ostatniego odczytu."
+        )
+    try:
+        doc = yaml.load(raw.decode("utf-8"), Loader=_UniqueKeySafeLoader)  # noqa: S506 - SafeLoader subclass
+    except (UnicodeDecodeError, yaml.YAMLError) as exc:
+        raise CustomSentencesValidationError(f"Plik {file_path} nie jest poprawnym YAML w UTF-8.") from exc
+    intents = doc.get("intents") if isinstance(doc, dict) else None
+    if not isinstance(intents, dict):
+        raise CustomSentencesError("not_found", f"Plik {file_path} nie zawiera sekcji 'intents'.")
+
+    missing: list[dict[str, str]] = []
+    touched: dict[str, list[dict[str, Any]]] = {}
+    for intent, sentence in pairs:
+        block = intents.get(intent)
+        data = block.get("data") if isinstance(block, dict) else None
+        found = False
+        if isinstance(data, list):
+            for item in data:
+                sents = item.get("sentences") if isinstance(item, dict) else None
+                if isinstance(sents, list) and sentence in sents:
+                    item["sentences"] = [s for s in sents if s != sentence]
+                    touched.setdefault(intent, []).append(item)
+                    found = True
+        if not found:
+            missing.append({"intent": intent, "sentence": sentence})
+    if missing:
+        err = CustomSentencesError(
+            "not_found",
+            "Nie znaleziono w pliku zdań: "
+            + "; ".join(f"{m['intent']}: {m['sentence']}" for m in missing[:5]),
+        )
+        err.missing = missing  # type: ignore[attr-defined]
+        raise err
+
+    for intent, items in touched.items():
+        block = intents[intent]
+        emptied = [it for it in items if not it["sentences"]]
+        if emptied:
+            block["data"] = [it for it in block["data"] if not any(it is e for e in emptied)]
+            if not block["data"]:
+                del intents[intent]
+    if not intents:
+        doc.setdefault("language", "pl")
+        doc["intents"] = {}
+
+    new_bytes = yaml.safe_dump(doc, allow_unicode=True, sort_keys=False).encode("utf-8")
+    _atomic_write_bytes(parent_dir, backup, raw)
+    _atomic_write_bytes(parent_dir, target, new_bytes)
+    return {
+        "file_path": file_path,
+        "sha256": _sha256_hex(new_bytes),
+        "previous_sha256": prev_sha,
+        "removed": len(pairs),
+        "backup": True,
+    }
+
+
+def restore_custom_sentences_file(
+    config_root: str | Path = DEFAULT_HA_CONFIG_DIR,
+    *,
+    file_path: Any,
+    expected_sha256: Any,
+) -> dict[str, Any]:
+    """Restore a user file from `<file>.panel.bak` (undo of `remove_custom_sentences_from_file`)."""
+    segments = validate_user_sentences_path(file_path)
+    expected = _validate_expected_sha(expected_sha256)
+    parent_dir, target, backup = _resolve_user_file(config_root, segments)
+    current = _read_user_file(target)
+    if _sha256_hex(current) != expected:
+        raise CustomSentencesConflictError(
+            f"Plik {file_path} zmienił się w Home Assistant od czasu ostatniej zmiany panelu."
+        )
+    if not os.path.lexists(backup):
+        raise CustomSentencesError("no_backup", f"Brak kopii zapasowej {segments[-1]}{PANEL_BACKUP_SUFFIX}.")
+    restored = _read_user_file(backup)
+    _atomic_write_bytes(parent_dir, target, restored)
+    _check_not_symlink(backup, backup.name)
+    os.unlink(backup)
+    return {"file_path": file_path, "sha256": _sha256_hex(restored)}

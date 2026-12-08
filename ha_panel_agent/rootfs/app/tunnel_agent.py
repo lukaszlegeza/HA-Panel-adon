@@ -52,6 +52,8 @@ from .custom_sentences import (
     CustomSentencesError,
     list_custom_sentences_files,
     read_custom_sentences_file,
+    remove_custom_sentences_from_file,
+    restore_custom_sentences_file,
     write_custom_sentences_file,
 )
 from .custom_templates import (
@@ -279,6 +281,26 @@ class HAPanelAddonAgent:
             result[eid] = dc.strip().lower() if isinstance(dc, str) and dc.strip() else None
         return result
 
+    async def _reload_conversation(
+        self, ha_session: aiohttp.ClientSession, res: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Reload HA conversation after a custom_sentences change; adds `reloaded`/`reload_error`."""
+        reload_error: str | None = None
+        try:
+            await self.bridge.call_service(ha_session, "conversation", "reload", {"language": "pl"})
+            reloaded = True
+        except Exception as first_exc:
+            try:
+                await self.bridge.call_service(ha_session, "conversation", "reload", {})
+                reloaded = True
+            except Exception as second_exc:
+                reloaded = False
+                reload_error = str(second_exc or first_exc)[:250]
+        res["reloaded"] = reloaded
+        if reload_error:
+            res["reload_error"] = reload_error
+        return res
+
     async def handle_rpc(
         self,
         ha_session: aiohttp.ClientSession,
@@ -491,23 +513,27 @@ class HAPanelAddonAgent:
                 )
             except CustomSentencesError as exc:
                 raise HABridgeError(exc.code, exc.message) from exc
-
-            reloaded = False
-            reload_error: str | None = None
+            return await self._reload_conversation(ha_session, res)
+        if method in ("remove_custom_sentences", "restore_custom_sentences"):
             try:
-                await self.bridge.call_service(ha_session, "conversation", "reload", {"language": "pl"})
-                reloaded = True
-            except Exception as first_exc:
-                try:
-                    await self.bridge.call_service(ha_session, "conversation", "reload", {})
-                    reloaded = True
-                except Exception as second_exc:
-                    reloaded = False
-                    reload_error = str(second_exc or first_exc)[:250]
-            res["reloaded"] = reloaded
-            if reload_error:
-                res["reload_error"] = reload_error
-            return res
+                if method == "remove_custom_sentences":
+                    res = await asyncio.to_thread(
+                        remove_custom_sentences_from_file,
+                        self._ha_config_dir,
+                        file_path=params.get("file_path"),
+                        expected_sha256=params.get("expected_sha256"),
+                        remove=params.get("remove"),
+                    )
+                else:
+                    res = await asyncio.to_thread(
+                        restore_custom_sentences_file,
+                        self._ha_config_dir,
+                        file_path=params.get("file_path"),
+                        expected_sha256=params.get("expected_sha256"),
+                    )
+            except CustomSentencesError as exc:
+                raise HABridgeError(exc.code, exc.message) from exc
+            return await self._reload_conversation(ha_session, res)
         if method == "list_custom_templates":
             try:
                 res = await asyncio.to_thread(

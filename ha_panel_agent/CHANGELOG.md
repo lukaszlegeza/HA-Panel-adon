@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.20
+
+- **Usuwanie zduplikowanych zdań z własnych plików `custom_sentences/pl/**/*.yaml`:** nowa komenda `remove_custom_sentences` (`file_path` jak z `list_custom_sentences`, maks. jeden podkatalog, `expected_sha256`, `remove`: 1–50 par `intent`/`sentence`) usuwa wyłącznie wskazane zdania (puste bloki `data` i intencje znikają), wymaga istnienia każdej pary (`not_found`), zapisuje kopię `<plik>.panel.bak`, zapisuje atomowo i przeładowuje `conversation.reload`. Plik `ha_panel.yaml` jest odrzucany (`managed_file`), tak jak `..`, ścieżki absolutne, `\` i dowiązania symboliczne.
+- **Cofnięcie:** komenda `restore_custom_sentences` (`file_path`, `expected_sha256`) przywraca plik z `.panel.bak` (`no_backup`, gdy kopii brak), usuwa kopię i przeładowuje `conversation.reload`. Obie komendy wymagają `access_custom_sentences=read_action_edit` i akcji panelu `manage_automations`.
+
 ## 0.3.19
 
 - **Zdarzenia Home Assistant w tunelu:** dodatek subskrybuje wybrane zdarzenia HA Core WebSocket (`entity_registry_updated`, `automation_reloaded`, `state_changed` dla `update.*`, `repairs_issue_registry_updated`, `area/label/device_registry_updated`) i wysyła do panelu zgrupowany komunikat `changed` (maks. raz na 10 s), a przy zmianach aktualizacji lub napraw także odświeżony `snapshot_push`.
