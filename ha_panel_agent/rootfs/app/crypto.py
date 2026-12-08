@@ -1424,7 +1424,7 @@ class LocalPolicyEvaluator:
             self.require_level("custom_sentences", ACCESS_READ, action_label="odczyt własnych zdań")
             if set(p.keys()) - {"file"}:
                 raise LocalPolicyError(
-                    "Komenda 'read_custom_sentences' przyjmuje tylko parametr 'file' (ha_panel.yaml lub asystent_<grupa>.yaml)."
+                    "Komenda 'read_custom_sentences' przyjmuje tylko parametr 'file' (ha_panel.yaml, panel_<grupa>.yaml lub asystent_<grupa>.yaml)."
                 )
             try:
                 validate_managed_file_name(p.get("file"))
@@ -1471,6 +1471,36 @@ class LocalPolicyEvaluator:
                     validate_custom_sentences_yaml(raw_content, allow_sensitive=raw_allow_sens)
                 except CustomSentencesValidationError as exc:
                     raise LocalPolicyError(exc.message, code=exc.code) from exc
+            return
+
+        if method == "read_intent_scripts":
+            self.require_level("custom_sentences", ACCESS_READ, action_label="odczyt intencji panelu")
+            if p:
+                raise LocalPolicyError("Komenda 'read_intent_scripts' nie przyjmuje parametrów.")
+            return
+
+        if method in ("write_intent_scripts", "enable_packages", "disable_packages"):
+            allowed_keys = {"content", "expected_sha256", "remove_file"} if method == "write_intent_scripts" else {"expected_sha256"}
+            extra_keys = set(p.keys()) - allowed_keys
+            if extra_keys:
+                raise LocalPolicyError(f"Komenda '{method}' nie przyjmuje kluczy: " + ", ".join(sorted(extra_keys)))
+            self.require_level("custom_sentences", ACCESS_READ_ACTION_EDIT, action_label="zmiana intencji panelu")
+            self.require_panel_action(allowed_actions, "manage_automations")
+            exp = p.get("expected_sha256")
+            if method != "write_intent_scripts" and not isinstance(exp, str):
+                raise LocalPolicyError("Parametr 'expected_sha256' musi być tekstem.", code="invalid_params")
+            if method == "write_intent_scripts":
+                if exp is not None and not isinstance(exp, str):
+                    raise LocalPolicyError("Parametr 'expected_sha256' musi być tekstem lub null.")
+                if type(p.get("remove_file", False)) is not bool or not isinstance(p.get("content"), str):
+                    raise LocalPolicyError("Parametry 'content' (tekst) i 'remove_file' (bool) są wymagane.")
+                if not p.get("remove_file"):
+                    from .intent_scripts import validate_intent_scripts_yaml
+
+                    try:
+                        validate_intent_scripts_yaml(p["content"])
+                    except CustomSentencesValidationError as exc:
+                        raise LocalPolicyError(exc.message, code=exc.code) from exc
             return
 
         if method in ("remove_custom_sentences", "restore_custom_sentences"):

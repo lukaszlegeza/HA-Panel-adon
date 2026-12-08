@@ -86,8 +86,8 @@ COVER_DEVICE_CLASSES: frozenset[str] = frozenset(
 )
 
 _IDENTIFIER_RE = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
-# Pliki zarządzane przez panel: ha_panel.yaml i pliki grup szablonu Assistant Lab (asystent_<grupa>.yaml).
-MANAGED_FILE_RE = re.compile(r"^(?:ha_panel|asystent_[a-z][a-z0-9_]{0,30})\.yaml$")
+# Pliki zarządzane przez panel: ha_panel.yaml i pliki grup szablonu Assistant Lab (panel_<grupa>.yaml; dawniej asystent_<grupa>.yaml).
+MANAGED_FILE_RE = re.compile(r"^(?:ha_panel|(?:asystent|panel)_[a-z][a-z0-9_]{0,30})\.yaml$")
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _TEMPLATE_MARKERS = ("{{", "}}", "{%", "%}", "{#", "#}")
 
@@ -344,12 +344,19 @@ def detect_sensitive_custom_sentences(parsed: dict[str, Any]) -> tuple[bool, str
     )
 
 
+_PANEL_INTENT_RE = re.compile(r"^HAPanel[A-Z][A-Za-z0-9]{1,40}$")
+
+
 def validate_custom_sentences_yaml(
     content: Any,
     *,
     allow_sensitive: bool = False,
+    panel_intents: frozenset[str] | None = None,
 ) -> dict[str, Any]:
-    """Safely parse and strictly validate `custom_sentences/pl/ha_panel.yaml` content."""
+    """Safely parse and strictly validate a managed custom_sentences file.
+
+    `panel_intents`: intencje z zarządzanego pakietu `intent_script` (0.3.23); `None` (kontrola polityki
+    bez dostępu do plików) przyjmuje każdą nazwę `HAPanel<Nazwa>`, zapis podaje faktyczny zbiór."""
     if not isinstance(content, str):
         raise CustomSentencesValidationError("Zawartość pliku custom_sentences musi być tekstem YAML.")
     if "\x00" in content:
@@ -394,7 +401,10 @@ def validate_custom_sentences_yaml(
 
     clean_intents: dict[str, Any] = {}
     for intent_name, intent_body in intents_raw.items():
-        if not isinstance(intent_name, str) or intent_name not in SAFE_CUSTOM_SENTENCE_INTENTS:
+        panel_ok = isinstance(intent_name, str) and _PANEL_INTENT_RE.match(intent_name) and (
+            panel_intents is None or intent_name in panel_intents
+        )
+        if not isinstance(intent_name, str) or (intent_name not in SAFE_CUSTOM_SENTENCE_INTENTS and not panel_ok):
             raise CustomSentencesValidationError(
                 f"Intencja '{intent_name}' nie znajduje się na białej liście wbudowanych bezpiecznych intencji HA "
                 "(nowe intencje wymagają konfiguracji intent_script w configuration.yaml)."
@@ -523,12 +533,12 @@ def _check_not_symlink(
 
 
 def validate_managed_file_name(file_name: Any) -> str:
-    """Nazwa pliku zarządzanego (`None` = `ha_panel.yaml`); tylko `ha_panel.yaml` i `asystent_<grupa>.yaml`."""
+    """Nazwa pliku zarządzanego (`None` = `ha_panel.yaml`); tylko `ha_panel.yaml`, `panel_<grupa>.yaml` i `asystent_<grupa>.yaml`."""
     if file_name is None:
         return CUSTOM_SENTENCES_REL_PARTS[2]
     if not isinstance(file_name, str) or not MANAGED_FILE_RE.fullmatch(file_name):
         raise CustomSentencesValidationError(
-            "Dozwolone pliki: ha_panel.yaml lub asystent_<grupa>.yaml (małe litery, cyfry, podkreślenia)."
+            "Dozwolone pliki: ha_panel.yaml, panel_<grupa>.yaml lub asystent_<grupa>.yaml (małe litery, cyfry, podkreślenia)."
         )
     return file_name
 
@@ -785,7 +795,9 @@ def write_custom_sentences_file(
         }
 
     # Strict validation BEFORE touching filesystem
-    validate_custom_sentences_yaml(content, allow_sensitive=allow_sensitive)
+    from .intent_scripts import defined_intents
+
+    validate_custom_sentences_yaml(content, allow_sensitive=allow_sensitive, panel_intents=defined_intents(config_root))
     new_bytes = content.encode("utf-8")
 
     parent_dir, target_file, backup_file = _resolve_fixed_paths(config_root, create_dirs=True, file_name=file_name)

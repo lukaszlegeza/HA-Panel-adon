@@ -521,6 +521,38 @@ class HAPanelAddonAgent:
             except CustomSentencesError as exc:
                 raise HABridgeError(exc.code, exc.message) from exc
             return await self._reload_conversation(ha_session, res)
+        if method in ("read_intent_scripts", "write_intent_scripts", "enable_packages", "disable_packages"):
+            from . import intent_scripts as its
+
+            try:
+                if method == "read_intent_scripts":
+                    return await asyncio.to_thread(its.read_intent_scripts, self._ha_config_dir)
+                if method == "write_intent_scripts":
+                    res = await asyncio.to_thread(
+                        its.write_intent_scripts,
+                        self._ha_config_dir,
+                        content=str(params.get("content") or ""),
+                        expected_sha256=params.get("expected_sha256"),
+                        remove_file=bool(params.get("remove_file", False)),
+                        backup_dir=self._backup_dir,
+                    )
+                else:
+                    fn = its.enable_packages if method == "enable_packages" else its.disable_packages
+                    return await asyncio.to_thread(
+                        fn, self._ha_config_dir, expected_sha256=str(params.get("expected_sha256") or ""),
+                        backup_dir=self._backup_dir,
+                    )
+            except CustomSentencesError as exc:
+                raise HABridgeError(exc.code, exc.message) from exc
+            # Nowe intencje działają po przeładowaniu intent_script (usługa istnieje, gdy pakiet był już wczytany
+            # przy starcie HA; przy pierwszym włączeniu packages potrzebny jest restart HA — panel to zgłasza).
+            try:
+                await self.bridge.call_service(ha_session, "intent_script", "reload", {})
+                res["intent_script_reloaded"] = True
+            except Exception as exc:
+                res["intent_script_reloaded"] = False
+                res["intent_script_reload_error"] = str(exc)[:250]
+            return await self._reload_conversation(ha_session, res)
         if method in ("remove_custom_sentences", "restore_custom_sentences"):
             try:
                 if method == "remove_custom_sentences":

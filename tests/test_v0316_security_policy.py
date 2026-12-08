@@ -37,10 +37,10 @@ from ha_panel_addon.state_store import CredentialsStore
 
 
 def test_v0316_manifest_translations_docs_changelog() -> None:
-    assert ADDON_VERSION == "0.3.22"
+    assert ADDON_VERSION == "0.3.23"
 
     cfg = yaml.safe_load((ADDON_DIR / "config.yaml").read_text(encoding="utf-8"))
-    assert cfg["version"] == "0.3.22"
+    assert cfg["version"] == "0.3.23"
     assert cfg["options"]["access_security_devices"] == "off"
     assert cfg["schema"]["access_security_devices"] == "list(off|read_action)"
     assert cfg["options"]["allow_ha_password_change"] is False
@@ -458,7 +458,7 @@ def test_v0316_policy_snapshot_and_ingress_new_controls(tmp_path: Path) -> None:
         }
     )
     snap = pol.get_policy_snapshot()
-    assert snap["addon_version"] == "0.3.22"
+    assert snap["addon_version"] == "0.3.23"
     assert snap["features"]["security_devices"] == {
         "configured": "read_action",
         "effective": "read_action",

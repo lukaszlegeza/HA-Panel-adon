@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.23
+
+- **Pliki grup `panel_<grupa>.yaml`:** nowy standard nazw plików zdań Assistant Lab (`custom_sentences/pl/panel_*.yaml`); stare `asystent_<grupa>.yaml` i `ha_panel.yaml` nadal działają, panel proponuje ich przeniesienie.
+- **Własne intencje panelu (`intent_script`):** zarządzany pakiet `packages/ha_panel_intents.yaml` (komendy `read_intent_scripts`, `write_intent_scripts`). Ściśle walidowany: tylko `intent_script`, intencje `HAPanel<Nazwa>`, akcje z bezpiecznej listy usług (bez zamków, alarmów i syren), cele wyłącznie `entity_id` tej samej domeny, odpowiedź jako stały tekst, bez Jinja. Kopia przed zapisem, potem `intent_script.reload` i `conversation.reload`. Zdania `custom_sentences` mogą kierować do tych intencji.
+- **`packages` w configuration.yaml:** `enable_packages` dopisuje tylko `packages: !include_dir_named packages` (ze znacznikiem `# HA Panel`, kopia pliku), `disable_packages` usuwa wyłącznie te linie. Gdy konfiguracja ma już własne `packages`, dodatek niczego nie zmienia. Po pierwszym włączeniu potrzebny jest restart HA.
+
 ## 0.3.22
 
 - **Test rozpoznania zdań przez Home Assistant:** nowa komenda tylko do odczytu `conversation/agent/homeassistant/debug` (`sentences`: 1–50 zdań do 300 znaków, `language`), poziom `access_entities` odczyt. HA zwraca, co rozpozna (intencja, źródło: wbudowane / plik / wyzwalacz, encje), niczego nie wykonuje. Panel używa jej przed propozycją zdań Assistant Lab, w podglądzie i po `conversation.reload`.
