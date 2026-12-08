@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.18
+
+- **Etykiety:** panel może dodawać, edytować i usuwać etykiety Home Assistant (`config/label_registry/create|update|delete`), na tych samych zasadach co obszary (`access_entities` z edycją i akcja panelu `control_entities`).
+
 ## 0.3.17
 
 - **Wersja dodatku w tunelu (audyt O19):** dodatek wysyła `X-Addon-Version` przy połączeniu i `addon_version` w heartbeat, więc panel od razu pobiera aktualną politykę dostępu.
