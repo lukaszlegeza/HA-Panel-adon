@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.22
+
+- **Test rozpoznania zdań przez Home Assistant:** nowa komenda tylko do odczytu `conversation/agent/homeassistant/debug` (`sentences`: 1–50 zdań do 300 znaków, `language`), poziom `access_entities` odczyt. HA zwraca, co rozpozna (intencja, źródło: wbudowane / plik / wyzwalacz, encje), niczego nie wykonuje. Panel używa jej przed propozycją zdań Assistant Lab, w podglądzie i po `conversation.reload`.
+- **Kopie zapasowe poza konfiguracją HA:** kopie `<plik>.panel.bak` (`remove_custom_sentences`) i `<plik>.bak` (`write_custom_sentences`) trafiają do katalogu danych dodatku `/data/custom_sentences_backups/` zamiast do `custom_sentences/pl/`; przy kolejnym zapisie stara kopia obok pliku jest usuwana. `restore_custom_sentences` szuka kopii najpierw w katalogu dodatku, potem obok pliku (kopie z 0.3.20).
+
 ## 0.3.21
 
 - **Pliki grup szablonu Assistant Lab:** `read_custom_sentences` i `write_custom_sentences` przyjmują opcjonalny parametr `file`: `ha_panel.yaml` (domyślnie) albo `asystent_<grupa>.yaml` w `custom_sentences/pl/` (małe litery, cyfry, podkreślenia). Ta sama walidacja treści, kopia `<plik>.bak`, zapis atomowy i `conversation.reload`; inne nazwy i ścieżki są odrzucane.

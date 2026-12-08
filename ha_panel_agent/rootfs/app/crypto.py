@@ -224,6 +224,9 @@ def validate_flow_id(flow_id: Any) -> str:
     return flow_id
 
 
+MAX_DEBUG_SENTENCES = 50
+
+
 def validate_ws_command_params(command_type: str, params: Any) -> dict[str, Any]:
     """Strictly validate parameters for voice-assistant / entity-registry WebSocket commands.
 
@@ -240,6 +243,24 @@ def validate_ws_command_params(command_type: str, params: Any) -> dict[str, Any]
         if ws_params:
             raise ValueError("Komenda 'homeassistant/expose_entity/list' nie przyjmuje dodatkowych parametrów.")
         return {}
+
+    if command_type == "conversation/agent/homeassistant/debug":
+        # Tylko odczyt: HA zwraca, co rozpozna (intencja, źródło, encje), niczego nie wykonuje.
+        extra = set(ws_params.keys()) - {"sentences", "language"}
+        if extra:
+            raise ValueError(
+                f"Komenda 'conversation/agent/homeassistant/debug' otrzymała niedozwolone parametry: {', '.join(sorted(extra))}."
+            )
+        sentences = ws_params.get("sentences")
+        if not isinstance(sentences, list) or not 1 <= len(sentences) <= MAX_DEBUG_SENTENCES:
+            raise ValueError(f"Parametr 'sentences' musi być listą od 1 do {MAX_DEBUG_SENTENCES} zdań.")
+        for s in sentences:
+            if not isinstance(s, str) or not s.strip() or len(s) > 300 or _has_control_chars(s):
+                raise ValueError("Parametr 'sentences' zawiera nieprawidłowe zdanie (1–300 znaków).")
+        language = ws_params.get("language", "pl")
+        if not isinstance(language, str) or not re.fullmatch(r"[a-z]{2}(-[A-Za-z]{2})?", language):
+            raise ValueError("Parametr 'language' jest nieprawidłowy.")
+        return {"sentences": list(sentences), "language": language}
 
     if command_type == "config/entity_registry/get":
         extra = set(ws_params.keys()) - {"entity_id"}
@@ -859,6 +880,7 @@ _WS_READ_COMMANDS_FEATURE: dict[str, str] = {
     "zone/list": "entities",
     "config/label_registry/list": "entities",
     "homeassistant/expose_entity/list": "entities",
+    "conversation/agent/homeassistant/debug": "entities",
     "assist_pipeline/pipeline/list": "entities",
     "assist_pipeline/pipeline_debug/list": "entities",
     "assist_pipeline/pipeline_debug/get": "entities",

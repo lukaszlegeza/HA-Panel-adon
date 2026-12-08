@@ -85,12 +85,12 @@ class _FakeWSSession:
 
 
 def test_v0319_constants_version_and_changelog() -> None:
-    assert ADDON_VERSION == "0.3.21"
+    assert ADDON_VERSION == "0.3.22"
     assert CHANGED_DEBOUNCE_SECONDS == 10
     assert SNAPSHOT_PUSH_INTERVAL_SECONDS == 900
 
     config_yaml = (ADDON_DIR / "config.yaml").read_text(encoding="utf-8")
-    assert 'version: "0.3.21"' in config_yaml
+    assert 'version: "0.3.22"' in config_yaml
 
     changelog = (ADDON_DIR / "CHANGELOG.md").read_text(encoding="utf-8")
     assert "## 0.3.19" in changelog

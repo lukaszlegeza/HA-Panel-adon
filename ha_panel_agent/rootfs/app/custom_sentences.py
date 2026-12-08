@@ -728,8 +728,11 @@ def write_custom_sentences_file(
     expected_sha256: str | None = None,
     remove_file: bool = False,
     file_name: str | None = None,
+    backup_dir: str | Path | None = None,
 ) -> dict[str, Any]:
     """Validate, back up, and atomically write (or remove on undo) `custom_sentences/pl/ha_panel.yaml`.
+
+    Kopia `<plik>.bak`: w `backup_dir` (agent 0.3.22+: katalog danych dodatku) albo obok pliku.
 
     `expected_sha256`:
       - `None`: skip optimistic concurrency check
@@ -768,7 +771,7 @@ def write_custom_sentences_file(
             raise CustomSentencesConflictError(
                 "Plik custom_sentences/pl/ha_panel.yaml zmienił się w Home Assistant od czasu ostatniego odczytu."
             )
-        _atomic_write_bytes(parent_dir, backup_file, prev_bytes)
+        _write_backup(backup_dir, f"{target_file.name}.bak", (parent_dir, backup_file), prev_bytes)
         _check_not_symlink(target_file, target_file.name)
         os.unlink(target_file)
         return {
@@ -796,7 +799,7 @@ def write_custom_sentences_file(
             raise CustomSentencesConflictError(
                 "Plik custom_sentences/pl/ha_panel.yaml zmienił się w Home Assistant od czasu ostatniego odczytu."
             )
-        _atomic_write_bytes(parent_dir, backup_file, prev_bytes)
+        _write_backup(backup_dir, f"{target_file.name}.bak", (parent_dir, backup_file), prev_bytes)
         backup_created = True
     else:
         if expected_sha256 not in (None, ""):
@@ -1055,6 +1058,9 @@ def list_custom_sentences_files(
 # ---------------------------------------------------------------------------
 
 PANEL_BACKUP_SUFFIX = ".panel.bak"
+# 0.3.22: agent trzyma kopie w katalogu danych dodatku (`/data/custom_sentences_backups`), nie w konfiguracji HA.
+# Bez `backup_dir` (wywołania bezpośrednie) kopia zostaje obok pliku jak w 0.3.20/0.3.21.
+BACKUP_DIR_NAME = "custom_sentences_backups"
 USER_FILE_MAX_SEGMENTS = 2  # `<name>.yaml` or `<subdir>/<name>.yaml` below `custom_sentences/pl`
 MAX_REMOVE_ITEMS = 50
 MAX_REMOVE_INTENT_LEN = 100
@@ -1164,10 +1170,46 @@ def _resolve_user_file(
     if not stat.S_ISREG(os.lstat(target).st_mode):
         raise CustomSentencesSecurityError("Docelowa ścieżka nie jest zwykłym plikiem.")
     if os.path.lexists(backup):
-        _check_not_symlink(backup, backup.name)
-        if not stat.S_ISREG(os.lstat(backup).st_mode):
-            raise CustomSentencesSecurityError("Ścieżka kopii zapasowej .panel.bak nie jest zwykłym plikiem.")
+        _check_backup_file(backup)
     return parent_dir, target, backup
+
+
+def _check_backup_file(backup: Path) -> None:
+    _check_not_symlink(backup, backup.name)
+    if not stat.S_ISREG(os.lstat(backup).st_mode):
+        raise CustomSentencesSecurityError("Ścieżka kopii zapasowej .panel.bak nie jest zwykłym plikiem.")
+
+
+def _backup_location(
+    backup_dir: str | Path | None, name: str, legacy: tuple[Path, Path]
+) -> tuple[Path, Path]:
+    """Katalog i plik kopii: `<backup_dir>/<name>` albo (bez `backup_dir`) dawne miejsce obok pliku."""
+    if backup_dir is None:
+        return legacy
+    root = Path(backup_dir)
+    if os.path.lexists(root):
+        _check_not_symlink(root, root.name)
+        if not root.is_dir():
+            raise CustomSentencesSecurityError("Katalog kopii zapasowych dodatku nie jest katalogiem.")
+    path = root / name
+    if os.path.lexists(path):
+        _check_backup_file(path)
+    return root, path
+
+
+def _user_backup_name(segments: tuple[str, ...]) -> str:
+    return "__".join(segments) + PANEL_BACKUP_SUFFIX
+
+
+def _write_backup(backup_dir: str | Path | None, name: str, legacy: tuple[Path, Path], data: bytes) -> None:
+    """Zapis kopii; przy `backup_dir` dawna kopia w custom_sentences jest usuwana (nieaktualna)."""
+    bak_root, bak_path = _backup_location(backup_dir, name, legacy)
+    if backup_dir is not None:
+        bak_root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    _atomic_write_bytes(bak_root, bak_path, data)
+    if bak_path != legacy[1] and os.path.lexists(legacy[1]):
+        _check_not_symlink(legacy[1], legacy[1].name)
+        os.unlink(legacy[1])
 
 
 def _read_user_file(path: Path) -> bytes:
@@ -1189,10 +1231,12 @@ def remove_custom_sentences_from_file(
     file_path: Any,
     expected_sha256: Any,
     remove: Any,
+    backup_dir: str | Path | None = None,
 ) -> dict[str, Any]:
     """Remove exact sentences from a user `custom_sentences/pl` file (never adds anything).
 
-    Backs up the original bytes to `<file>.panel.bak` and writes atomically. Every requested
+    Backs up the original bytes to `<backup_dir>/<file>.panel.bak` (katalog danych dodatku, poza
+    konfiguracją HA; stara kopia obok pliku z 0.3.20 jest usuwana) and writes atomically. Every requested
     `(intent, sentence)` pair must exist, otherwise nothing is written (`not_found`).
     """
     segments = validate_user_sentences_path(file_path)
@@ -1250,7 +1294,7 @@ def remove_custom_sentences_from_file(
         doc["intents"] = {}
 
     new_bytes = yaml.safe_dump(doc, allow_unicode=True, sort_keys=False).encode("utf-8")
-    _atomic_write_bytes(parent_dir, backup, raw)
+    _write_backup(backup_dir, _user_backup_name(segments), (parent_dir, backup), raw)
     _atomic_write_bytes(parent_dir, target, new_bytes)
     return {
         "file_path": file_path,
@@ -1266,8 +1310,12 @@ def restore_custom_sentences_file(
     *,
     file_path: Any,
     expected_sha256: Any,
+    backup_dir: str | Path | None = None,
 ) -> dict[str, Any]:
-    """Restore a user file from `<file>.panel.bak` (undo of `remove_custom_sentences_from_file`)."""
+    """Restore a user file from its `.panel.bak` (undo of `remove_custom_sentences_from_file`).
+
+    Najpierw kopia w katalogu danych dodatku, potem stara kopia obok pliku (0.3.20).
+    """
     segments = validate_user_sentences_path(file_path)
     expected = _validate_expected_sha(expected_sha256)
     parent_dir, target, backup = _resolve_user_file(config_root, segments)
@@ -1276,10 +1324,14 @@ def restore_custom_sentences_file(
         raise CustomSentencesConflictError(
             f"Plik {file_path} zmienił się w Home Assistant od czasu ostatniej zmiany panelu."
         )
-    if not os.path.lexists(backup):
+    _bak_root, bak_path = _backup_location(backup_dir, _user_backup_name(segments), (parent_dir, backup))
+    source = bak_path if os.path.lexists(bak_path) else backup
+    if not os.path.lexists(source):
         raise CustomSentencesError("no_backup", f"Brak kopii zapasowej {segments[-1]}{PANEL_BACKUP_SUFFIX}.")
-    restored = _read_user_file(backup)
+    restored = _read_user_file(source)
     _atomic_write_bytes(parent_dir, target, restored)
-    _check_not_symlink(backup, backup.name)
-    os.unlink(backup)
+    for path in (bak_path, backup):
+        if os.path.lexists(path):
+            _check_not_symlink(path, path.name)
+            os.unlink(path)
     return {"file_path": file_path, "sha256": _sha256_hex(restored)}

@@ -52,6 +52,7 @@ from .custom_sentences import (
     CustomSentencesError,
     list_custom_sentences_files,
     read_custom_sentences_file,
+    BACKUP_DIR_NAME,
     remove_custom_sentences_from_file,
     restore_custom_sentences_file,
     write_custom_sentences_file,
@@ -107,6 +108,8 @@ class HAPanelAddonAgent:
             if ha_config_dir is not None
             else (os.environ.get("HA_CONFIG_DIR") or DEFAULT_HA_CONFIG_DIR)
         )
+        # Kopie plików custom_sentences w katalogu danych dodatku (obok credentials.json), nie w konfiguracji HA.
+        self._backup_dir = self.store.path.with_name(BACKUP_DIR_NAME)
         self._stop_event = asyncio.Event()
         self._session_secret = ""
         self._anti_replay = AntiReplayValidator()
@@ -513,6 +516,7 @@ class HAPanelAddonAgent:
                     expected_sha256=params.get("expected_sha256"),
                     remove_file=bool(params.get("remove_file", False)),
                     file_name=params.get("file"),
+                    backup_dir=self._backup_dir,
                 )
             except CustomSentencesError as exc:
                 raise HABridgeError(exc.code, exc.message) from exc
@@ -526,6 +530,7 @@ class HAPanelAddonAgent:
                         file_path=params.get("file_path"),
                         expected_sha256=params.get("expected_sha256"),
                         remove=params.get("remove"),
+                        backup_dir=self._backup_dir,
                     )
                 else:
                     res = await asyncio.to_thread(
@@ -533,6 +538,7 @@ class HAPanelAddonAgent:
                         self._ha_config_dir,
                         file_path=params.get("file_path"),
                         expected_sha256=params.get("expected_sha256"),
+                        backup_dir=self._backup_dir,
                     )
             except CustomSentencesError as exc:
                 raise HABridgeError(exc.code, exc.message) from exc
