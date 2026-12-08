@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import random
+import time
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +30,7 @@ from .const import (
     OPT_PAIRING_CODE,
     OPT_SERVER_URL,
     OPT_VERIFY_SSL,
+    SNAPSHOT_PUSH_INTERVAL_SECONDS,
 )
 from .crypto import (
     validate_adopt_params,
@@ -66,6 +68,7 @@ from .integrations_installer import (
     zip_url,
 )
 from .ha_bridge import HABridgeError, HomeAssistantBridge
+from .ha_events import ALL_CHANGE_AREAS, HAEventWatcher
 from .host_metrics import collect_host_metrics
 from .state_store import CredentialsStore, PairedCredentials, hash_pairing_code, migrate_legacy_options
 
@@ -623,8 +626,12 @@ class HAPanelAddonAgent:
         ws: aiohttp.ClientWebSocketResponse,
         ha_session: aiohttp.ClientSession,
     ) -> None:
+        if ws.closed:
+            return
         try:
             diag = await self.bridge.fetch_diagnostics(ha_session)
+            if ws.closed:
+                return
             await ws.send_json(
                 {
                     "type": "snapshot_push",
@@ -635,7 +642,42 @@ class HAPanelAddonAgent:
                 }
             )
         except Exception as exc:
-            _LOGGER.warning("Nie udało się wysłać wstępnego snapshot_push: %s", exc)
+            _LOGGER.warning("Nie udało się wysłać snapshot_push: %s", exc)
+
+    async def _send_changed(
+        self,
+        ws: aiohttp.ClientWebSocketResponse,
+        ha_session: aiohttp.ClientSession,
+        areas: list[str],
+        snapshot: bool,
+    ) -> None:
+        if ws.closed or self._stop_event.is_set() or not areas:
+            return
+        if snapshot:
+            await self._send_snapshot_push(ws, ha_session)
+            if ws.closed or self._stop_event.is_set():
+                return
+        try:
+            await ws.send_json(
+                {
+                    "type": "changed",
+                    "areas": sorted(set(areas)),
+                    "at": time.time(),
+                }
+            )
+        except Exception as exc:
+            _LOGGER.warning("Nie udało się wysłać komunikatu changed: %s", exc)
+
+    async def _snapshot_loop(
+        self,
+        ws: aiohttp.ClientWebSocketResponse,
+        ha_session: aiohttp.ClientSession,
+    ) -> None:
+        while not self._stop_event.is_set() and not ws.closed:
+            await asyncio.sleep(SNAPSHOT_PUSH_INTERVAL_SECONDS)
+            if ws.closed or self._stop_event.is_set():
+                break
+            await self._send_snapshot_push(ws, ha_session)
 
     async def _heartbeat_loop(
         self,
@@ -701,6 +743,9 @@ class HAPanelAddonAgent:
 
             while not self._stop_event.is_set():
                 hb_task: asyncio.Task[None] | None = None
+                snapshot_task: asyncio.Task[None] | None = None
+                events_task: asyncio.Task[None] | None = None
+                event_watcher: HAEventWatcher | None = None
                 try:
                     _LOGGER.info("Łączenie z tunelem HA Panel: %s", ws_url)
                     async with ext_session.ws_connect(
@@ -732,9 +777,26 @@ class HAPanelAddonAgent:
                                         LocalPolicyEvaluator(self.options).global_level,
                                     )
                                     await self._send_snapshot_push(ws, ha_session)
+                                    await self._send_changed(
+                                        ws, ha_session, sorted(ALL_CHANGE_AREAS), False
+                                    )
                                     if hb_task is None:
                                         hb_task = asyncio.create_task(
                                             self._heartbeat_loop(ws, ha_session)
+                                        )
+                                    if snapshot_task is None:
+                                        snapshot_task = asyncio.create_task(
+                                            self._snapshot_loop(ws, ha_session)
+                                        )
+                                    if events_task is None:
+                                        event_watcher = HAEventWatcher(
+                                            self.bridge,
+                                            lambda areas, snap, _ws=ws: self._send_changed(
+                                                _ws, ha_session, areas, snap
+                                            ),
+                                        )
+                                        events_task = asyncio.create_task(
+                                            event_watcher.run(ha_session)
                                         )
                                 elif msg_type == "auth_invalid":
                                     _LOGGER.error(
@@ -755,12 +817,17 @@ class HAPanelAddonAgent:
                     _LOGGER.warning("Rozłączono tunel WSS (%s). Ponowna próba za %ss.", exc, backoff)
                 finally:
                     self._session_secret = ""
-                    if hb_task is not None:
-                        hb_task.cancel()
-                        try:
-                            await hb_task
-                        except asyncio.CancelledError:
-                            pass
+                    if event_watcher is not None:
+                        event_watcher.stop()
+                    for bg_task in (hb_task, snapshot_task, events_task):
+                        if bg_task is not None:
+                            bg_task.cancel()
+                    for bg_task in (hb_task, snapshot_task, events_task):
+                        if bg_task is not None:
+                            try:
+                                await bg_task
+                            except (asyncio.CancelledError, Exception):
+                                pass
 
                 if self._stop_event.is_set():
                     break

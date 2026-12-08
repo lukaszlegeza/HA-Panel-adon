@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.19
+
+- **Zdarzenia Home Assistant w tunelu:** dodatek subskrybuje wybrane zdarzenia HA Core WebSocket (`entity_registry_updated`, `automation_reloaded`, `state_changed` dla `update.*`, `repairs_issue_registry_updated`, `area/label/device_registry_updated`) i wysyła do panelu zgrupowany komunikat `changed` (maks. raz na 10 s), a przy zmianach aktualizacji lub napraw także odświeżony `snapshot_push`.
+- **Okresowy `snapshot_push`:** dodatek wysyła pełną migawkę aktualizacji i napraw co 15 minut jako zabezpieczenie obok zdarzeń.
+- **Po połączeniu tunelu** dodatek wysyła `changed` ze wszystkimi obszarami, żeby panel dociągnął zmiany z czasu rozłączenia.
+
 ## 0.3.18
 
 - **Etykiety:** panel może dodawać, edytować i usuwać etykiety Home Assistant (`config/label_registry/create|update|delete`), na tych samych zasadach co obszary (`access_entities` z edycją i akcja panelu `control_entities`).
