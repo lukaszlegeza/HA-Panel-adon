@@ -85,12 +85,12 @@ class _FakeWSSession:
 
 
 def test_v0319_constants_version_and_changelog() -> None:
-    assert ADDON_VERSION == "0.3.23"
+    assert ADDON_VERSION == "0.3.24"
     assert CHANGED_DEBOUNCE_SECONDS == 10
     assert SNAPSHOT_PUSH_INTERVAL_SECONDS == 900
 
     config_yaml = (ADDON_DIR / "config.yaml").read_text(encoding="utf-8")
-    assert 'version: "0.3.23"' in config_yaml
+    assert 'version: "0.3.24"' in config_yaml
 
     changelog = (ADDON_DIR / "CHANGELOG.md").read_text(encoding="utf-8")
     assert "## 0.3.19" in changelog
@@ -253,9 +253,9 @@ def test_v0319_watcher_subscribes_7_events_and_handles_stream(
     assert session.connect_calls[0][0] == "ws://supervisor/core/websocket"
     assert ws.sent[0] == {"type": "auth", "access_token": "sup-token"}
     subs = ws.sent[1:]
-    assert len(subs) == 7
-    assert [s["type"] for s in subs] == ["subscribe_events"] * 7
-    assert [s["id"] for s in subs] == [1, 2, 3, 4, 5, 6, 7]
+    assert len(subs) == 8
+    assert [s["type"] for s in subs] == ["subscribe_events"] * 8
+    assert [s["id"] for s in subs] == [1, 2, 3, 4, 5, 6, 7, 8]
     assert [s["event_type"] for s in subs] == list(SUBSCRIBED_EVENT_TYPES)
     assert received == [(["automations", "entities", "updates"], True)]
 

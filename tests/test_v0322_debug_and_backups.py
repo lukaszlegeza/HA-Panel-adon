@@ -43,9 +43,9 @@ def _setup(tmp_path: Path) -> tuple[Path, Path]:
 
 
 def test_v0322_version() -> None:
-    assert ADDON_VERSION == "0.3.23"
+    assert ADDON_VERSION == "0.3.24"
     cfg = yaml.safe_load((ADDON_DIR / "config.yaml").read_text(encoding="utf-8"))
-    assert cfg["version"] == "0.3.23"
+    assert cfg["version"] == "0.3.24"
     assert "## 0.3.22" in (ADDON_DIR / "CHANGELOG.md").read_text(encoding="utf-8")
 
 

@@ -25,6 +25,7 @@ SUBSCRIBED_EVENT_TYPES: tuple[str, ...] = (
     "repairs_issue_registry_updated",
     "area_registry_updated",
     "label_registry_updated",
+    "category_registry_updated",
     "device_registry_updated",
 )
 
@@ -32,6 +33,7 @@ _REGISTRY_EVENT_TYPES = frozenset(
     {
         "area_registry_updated",
         "label_registry_updated",
+        "category_registry_updated",
         "device_registry_updated",
     }
 )

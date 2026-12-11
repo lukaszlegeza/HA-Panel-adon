@@ -1,4 +1,4 @@
-"""0.3.23: pliki panel_*.yaml, zarządzany pakiet intent_script i packages w configuration.yaml."""
+"""0.3.24: pliki panel_*.yaml, zarządzany pakiet intent_script i packages w configuration.yaml."""
 
 import pytest
 

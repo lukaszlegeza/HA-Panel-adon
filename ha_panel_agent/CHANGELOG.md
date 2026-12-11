@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.24
+
+- **Kategorie automatyzacji:** panel może odczytywać i tworzyć kategorie automatyzacji Home Assistant (`config/category_registry/list`, `config/category_registry/create`, poziom `access_entities` jak dla etykiet), a dodatek subskrybuje zdarzenie `category_registry_updated` i zgłasza je jako zmianę rejestrów (`registries`).
+
 ## 0.3.23
 
 - **Pliki grup `panel_<grupa>.yaml`:** nowy standard nazw plików zdań Assistant Lab (`custom_sentences/pl/panel_*.yaml`); stare `asystent_<grupa>.yaml` i `ha_panel.yaml` nadal działają, panel proponuje ich przeniesienie.
