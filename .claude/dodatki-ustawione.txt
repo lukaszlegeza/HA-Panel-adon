@@ -1,0 +1,7 @@
+# Add-ons already disabled once. Delete this file to run it again.
+przegladarka
+widgety
+strony
+pluginy
+komputer
+chrome

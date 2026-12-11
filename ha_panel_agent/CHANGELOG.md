@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.25
+
+- **Skan odwołań do encji (`find_entity_references`, tylko odczyt):** przed zmianą Entity ID panel pyta o pliki YAML, JSON, JS i `.storage` w konfiguracji HA, w których występuje dane ID (plik, linie, krótki fragment; w `.storage` tylko numery linii; pomijane `secrets.yaml`, `.storage/auth*`). Wymaga poziomu `access_integrations` co najmniej `read`. Dodatek niczego nie zmienia.
+
 ## 0.3.24
 
 - **Kategorie automatyzacji:** panel może odczytywać i tworzyć kategorie automatyzacji Home Assistant (`config/category_registry/list`, `config/category_registry/create`, poziom `access_entities` jak dla etykiet), a dodatek subskrybuje zdarzenie `category_registry_updated` i zgłasza je jako zmianę rejestrów (`registries`).

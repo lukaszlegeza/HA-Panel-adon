@@ -1202,6 +1202,16 @@ class LocalPolicyEvaluator:
             self.require_level("integrations", ACCESS_READ, action_label="lista własnych integracji")
             return
 
+        if method == "find_entity_references":
+            self.require_level("integrations", ACCESS_READ, action_label="skan plików konfiguracji")
+            try:
+                from .config_scan import ConfigScanError, validate_scan_params
+
+                validate_scan_params(p)
+            except ConfigScanError as exc:
+                raise LocalPolicyError(str(exc)) from exc
+            return
+
         if method == "install_custom_integration":
             try:
                 parsed = validate_install_params(p)

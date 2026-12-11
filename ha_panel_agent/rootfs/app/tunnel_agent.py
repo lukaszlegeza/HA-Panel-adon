@@ -380,6 +380,14 @@ class HAPanelAddonAgent:
             )
         if method == "list_custom_integrations":
             return {"integrations": await asyncio.to_thread(list_installed, self._ha_config_dir)}
+        if method == "find_entity_references":
+            from .config_scan import ConfigScanError, find_entity_references, validate_scan_params
+
+            try:
+                eid = validate_scan_params(params)
+            except ConfigScanError as exc:
+                raise HABridgeError("invalid_request", str(exc)) from exc
+            return await asyncio.to_thread(find_entity_references, self._ha_config_dir, eid)
         if method == "install_custom_integration":
             try:
                 q = validate_install_params(params)
