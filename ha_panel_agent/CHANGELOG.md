@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.27
+
+- Przejęcie pliku zdań zachowuje komentarze i układ: z pliku znikają tylko przeniesione wpisy.
+
 ## 0.3.26
 
 - Akceptacja ostrzeżenia Marketplace z panelu (tylko po potwierdzeniu użytkownika).

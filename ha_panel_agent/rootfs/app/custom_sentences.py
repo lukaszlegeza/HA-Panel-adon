@@ -1237,6 +1237,73 @@ def _read_user_file(path: Path) -> bytes:
     return raw
 
 
+def _last_line(node: yaml.Node) -> int:
+    """Ostatnia linia treści węzła (bez komentarzy i pustych linii, które należą do następnego)."""
+    if isinstance(node, yaml.ScalarNode) or node.flow_style:
+        end = node.end_mark
+        return end.line - 1 if end.column == 0 else end.line
+    last = node.value[-1]
+    return _last_line(last[1] if isinstance(node, yaml.MappingNode) else last)
+
+
+def _child(node: yaml.Node | None, key: str) -> tuple[yaml.Node, yaml.Node] | None:
+    if isinstance(node, yaml.MappingNode):
+        for k, v in node.value:
+            if k.value == key:
+                return k, v
+    return None
+
+
+def _remove_from_text(text: str, pairs: list[tuple[str, str]]) -> str:
+    """Wycina z tekstu YAML tylko usuwane zdania i opróżnione bloki; reszta zostaje bajt w bajt."""
+    lines = text.splitlines(keepends=True)
+    drop: set[int] = set()
+    flow: list[tuple[yaml.Node, list[yaml.Node]]] = []
+    intents_key, intents_node = _child(yaml.compose(text, Loader=_UniqueKeySafeLoader), "intents")
+    emptied_intents = 0
+    for intent_key, block in intents_node.value:
+        wanted = {sentence for intent, sentence in pairs if intent == intent_key.value}
+        data = _child(block, "data")
+        if not wanted or not data or not isinstance(data[1], yaml.SequenceNode):
+            continue
+        emptied: list[yaml.Node] = []
+        for item in data[1].value:
+            found = _child(item, "sentences")
+            if not found or not isinstance(found[1], yaml.SequenceNode):
+                continue
+            seq = found[1]
+            kept = [n for n in seq.value if n.value not in wanted]
+            if len(kept) == len(seq.value):
+                continue
+            if not kept:
+                emptied.append(item)
+            elif seq.flow_style:
+                flow.append((seq, kept))
+            else:
+                for n in seq.value:
+                    if n.value in wanted:
+                        drop.update(range(n.start_mark.line, _last_line(n) + 1))
+        if emptied and len(emptied) == len(data[1].value):
+            drop.update(range(intent_key.start_mark.line, _last_line(block) + 1))
+            emptied_intents += 1
+            continue
+        for item in emptied:
+            start = item.start_mark.line
+            while start and lines[start - 1].strip() == "-":
+                start -= 1
+            drop.update(range(start, _last_line(item) + 1))
+    for seq, kept in sorted(flow, key=lambda f: f[0].start_mark.index, reverse=True):
+        first, last = seq.start_mark.line, seq.end_mark.line
+        new = "[" + ", ".join(text[n.start_mark.index:n.end_mark.index] for n in kept) + "]"
+        head = lines[first][: seq.start_mark.column]
+        lines[first] = head + new + lines[last][seq.end_mark.column:]
+        drop.update(range(first + 1, last + 1))
+    if emptied_intents and emptied_intents == len(intents_node.value):
+        row, col = intents_key.end_mark.line, intents_key.end_mark.column
+        lines[row] = lines[row][:col] + lines[row][col:].replace(":", ": {}", 1)
+    return "".join(line for i, line in enumerate(lines) if i not in drop)
+
+
 def remove_custom_sentences_from_file(
     config_root: str | Path = DEFAULT_HA_CONFIG_DIR,
     *,
@@ -1305,7 +1372,19 @@ def remove_custom_sentences_from_file(
         doc.setdefault("language", "pl")
         doc["intents"] = {}
 
-    new_bytes = yaml.safe_dump(doc, allow_unicode=True, sort_keys=False).encode("utf-8")
+    text = raw.decode("utf-8")
+    try:
+        new_text = _remove_from_text(text, pairs)
+        if not intents and "language" not in yaml.load(new_text, Loader=_UniqueKeySafeLoader):  # noqa: S506
+            new_text = "language: pl\n" + new_text
+        same = yaml.load(new_text, Loader=_UniqueKeySafeLoader) == doc  # noqa: S506
+    except (yaml.YAMLError, TypeError, IndexError):
+        same = False
+    if not same:  # np. kotwice YAML: lepiej odmówić niż przepisać plik i skasować komentarze
+        raise CustomSentencesValidationError(
+            f"Układ pliku {file_path} nie pozwala usunąć zdań bez przepisania całości — przenieś je ręcznie."
+        )
+    new_bytes = new_text.encode("utf-8")
     _write_backup(backup_dir, _user_backup_name(segments), (parent_dir, backup), raw)
     _atomic_write_bytes(parent_dir, target, new_bytes)
     return {

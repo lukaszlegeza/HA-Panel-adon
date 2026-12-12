@@ -60,9 +60,9 @@ def _setup(tmp_path: Path, rel: str = _REL, content: str = _USER_YAML) -> tuple[
 
 
 def test_v0320_version() -> None:
-    assert ADDON_VERSION == "0.3.26"
+    assert ADDON_VERSION == "0.3.27"
     cfg = yaml.safe_load((ADDON_DIR / "config.yaml").read_text(encoding="utf-8"))
-    assert cfg["version"] == "0.3.26"
+    assert cfg["version"] == "0.3.27"
     assert "## 0.3.20" in (ADDON_DIR / "CHANGELOG.md").read_text(encoding="utf-8")
 
 
@@ -303,3 +303,49 @@ def test_v0320_tunnel_rpc_remove_restore_and_denied(tmp_path: Path, monkeypatch:
             )
         )
     assert target.read_bytes() == raw
+
+
+def test_remove_keeps_comments_and_layout(tmp_path: Path) -> None:
+    content = (
+        "# nagłówek\n"
+        "language: pl\n"
+        "intents:\n"
+        "\n"
+        "  # przenoszona\n"
+        "  HassTurnOn:\n"
+        "    data:\n"
+        "      - sentences:\n"
+        '          - "włącz a"   # zostaje\n'
+        '          - "włącz b"\n'
+        "      - sentences: ['włącz c', 'włącz d']  # lista w linii\n"
+        "      -\n"
+        '        sentences: ["włącz e"]\n'
+        "\n"
+        "  # o temperaturze\n"
+        "  HassClimateGetTemperature:\n"
+        "    data:\n"
+        "      - sentences:\n"
+        '          - "ile stopni"   # wyjątek\n'
+        "\n"
+        "  HassTurnOff:\n"
+        "    data:\n"
+        '      - sentences: ["wyłącz"]\n'
+        "# koniec\n"
+    )
+    cfg, target = _setup(tmp_path, content=content)
+    remove_custom_sentences_from_file(
+        cfg,
+        file_path=_REL,
+        expected_sha256=_sha(target.read_bytes()),
+        remove=[{"intent": "HassTurnOn", "sentence": s} for s in ("włącz b", "włącz c", "włącz e")]
+        + [{"intent": "HassTurnOff", "sentence": "wyłącz"}],
+    )
+    expected = content
+    for old, new in (
+        ('          - "włącz b"\n', ""),
+        ("['włącz c', 'włącz d']", "['włącz d']"),
+        ('      -\n        sentences: ["włącz e"]\n', ""),
+        ('  HassTurnOff:\n    data:\n      - sentences: ["wyłącz"]\n', ""),
+    ):
+        expected = expected.replace(old, new)
+    assert target.read_bytes().decode("utf-8") == expected
