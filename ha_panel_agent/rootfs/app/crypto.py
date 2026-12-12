@@ -1202,6 +1202,13 @@ class LocalPolicyEvaluator:
             self.require_level("integrations", ACCESS_READ, action_label="lista własnych integracji")
             return
 
+        if method == "accept_marketplace_warning":
+            self.require_level("updates", ACCESS_READ_ACTION, action_label="akceptacja ostrzeżenia Marketplace")
+            self.require_panel_action(allowed_actions, "install_updates")
+            if p.get("confirm") is not True:
+                raise LocalPolicyError("Akceptacja ostrzeżenia Marketplace wymaga potwierdzenia użytkownika.")
+            return
+
         if method == "find_entity_references":
             self.require_level("integrations", ACCESS_READ, action_label="skan plików konfiguracji")
             try:

@@ -580,6 +580,10 @@ class HomeAssistantBridge:
         )
         return res if isinstance(res, list) else []
 
+    async def accept_marketplace_warning(self, session: aiohttp.ClientSession) -> None:
+        """Accept HA Marketplace warning for the add-on's own HA user (only after explicit panel confirm)."""
+        await self._ws_batch(session, [("marketplace/warning/accept", {})])
+
     async def _trigger_update_install(
         self,
         session: aiohttp.ClientSession,
@@ -589,21 +593,21 @@ class HomeAssistantBridge:
     ) -> list[dict[str, Any]]:
         """Trigger HA `update.install` without failing on the 15s RPC timeout.
 
-        HA Core's REST `/services/update/install` blocks until backup + download + install finish
-        (often 1–10 minutes on HAOS). We wait briefly to catch immediate validation/auth errors,
-        then acknowledge as in-progress while the installation task finishes in the background.
+        WS `call_service` (not REST) because REST hides the HA error message behind a bare HTTP 500.
+        The call blocks until backup + download + install finish (often 1–10 minutes on HAOS).
+        We wait briefly to catch immediate errors, then acknowledge as in-progress while the
+        installation task finishes in the background.
         """
-        long_timeout = aiohttp.ClientTimeout(total=600.0)
         entity_id = str(service_data.get("entity_id") or "")
 
         async def _run_install() -> Any:
-            return await self._rest_json(
-                session,
-                "POST",
-                "/services/update/install",
-                json_body=service_data,
-                timeout=long_timeout,
-            )
+            command = {"domain": "update", "service": "install", "service_data": service_data}
+            try:
+                return await asyncio.wait_for(
+                    self._ws_batch(session, [("call_service", command)]), timeout=600.0
+                )
+            except (TypeError, ValueError) as exc:  # socket closed mid-install
+                raise HABridgeError("connection_error", f"HA Core zamknął WebSocket: {exc}") from exc
 
         task: asyncio.Task[Any] = asyncio.create_task(_run_install())
         self._bg_tasks.add(task)
@@ -620,8 +624,8 @@ class HomeAssistantBridge:
 
         done, _ = await asyncio.wait({task}, timeout=ack_wait_seconds)
         if task in done:
-            res = task.result()
-            return res if isinstance(res, list) else []
+            task.result()
+            return []
 
         # Still running after ack_wait_seconds -> HAOS is actively backing up / downloading / installing
         current_state: dict[str, Any] = {}

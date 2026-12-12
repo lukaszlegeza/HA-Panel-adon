@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.26
+
+- Akceptacja ostrzeżenia Marketplace z panelu (tylko po potwierdzeniu użytkownika).
+- Błąd aktualizacji pokazuje komunikat z Home Assistant (wywołanie przez WebSocket zamiast REST).
+- **Skan odwołań do encji:** obejmuje `.storage/person` (tylko numery linii). Dzienniki `.storage/trace.saved_traces` i `.storage/entity_manager_renames` nie zużywają limitu trafień.
+
 ## 0.3.25
 
 - **Skan odwołań do encji (`find_entity_references`, tylko odczyt):** przed zmianą Entity ID panel pyta o pliki YAML, JSON, JS i `.storage` w konfiguracji HA, w których występuje dane ID (plik, linie, krótki fragment; w `.storage` tylko numery linii; pomijane `secrets.yaml`, `.storage/auth*`). Wymaga poziomu `access_integrations` co najmniej `read`. Dodatek niczego nie zmienia.

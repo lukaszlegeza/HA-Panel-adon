@@ -380,6 +380,9 @@ class HAPanelAddonAgent:
             )
         if method == "list_custom_integrations":
             return {"integrations": await asyncio.to_thread(list_installed, self._ha_config_dir)}
+        if method == "accept_marketplace_warning":
+            await self.bridge.accept_marketplace_warning(ha_session)
+            return {"accepted": True}
         if method == "find_entity_references":
             from .config_scan import ConfigScanError, find_entity_references, validate_scan_params
 

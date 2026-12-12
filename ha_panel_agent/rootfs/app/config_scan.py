@@ -1,4 +1,4 @@
-"""Read-only scan of the HA config directory for references to an entity_id (add-on 0.3.25).
+"""Read-only scan of the HA config directory for references to an entity_id (add-on 0.3.25, person 0.3.26).
 
 Used by the panel before renaming an entity: HA's own `search/related` does not see YAML files,
 packages, templates, history_stats, custom cards or `.storage`. Nothing is modified here.
@@ -14,7 +14,9 @@ SCAN_SUFFIXES = {".yaml", ".yml", ".json", ".js", ".jinja", ".py", ".conf"}
 SKIP_DIRS = {".git", "__pycache__", "node_modules", "deps", "tts", "backups", ".cloud", "image"}
 SKIP_FILES = {"secrets.yaml", "home-assistant_v2.db", "known_devices.yaml"}
 # .storage: tokens and personal data are never scanned, and only line numbers are returned.
-SKIP_STORAGE_PREFIXES = ("auth", "onboarding", "person", "core.uuid", "core.restore_state", "cloud", "http")
+SKIP_STORAGE_PREFIXES = ("auth", "onboarding", "core.uuid", "core.restore_state", "cloud", "http")
+# Journal/state files: their hits must not exhaust MAX_HITS_TOTAL before real references are found.
+HISTORY_FILES = {".storage/entity_manager_renames", ".storage/trace.saved_traces"}
 MAX_FILE_BYTES = 3 * 1024 * 1024
 MAX_FILES = 4000
 MAX_HITS_PER_FILE = 20
@@ -96,7 +98,7 @@ def find_entity_references(config_dir: Path, entity_id: str) -> dict[str, Any]:
                     hits.append(hit)
             if count:
                 files.append({"file": rel, "count": count, "hits": hits, "storage": in_storage})
-                total += count
+                total += 0 if rel in HISTORY_FILES else count
                 if total >= MAX_HITS_TOTAL:
                     truncated = True
                     break

@@ -257,14 +257,14 @@ def test_ha_bridge_non_blocking_update_install_and_zones_labels_registries(
     bridge = HomeAssistantBridge(token="sup-token")
 
     # 1. Slow update.install returns accepted in_progress without waiting for full install
-    async def _slow_rest_json(_session: Any, _method: str, _path: str, **_kwargs: Any) -> Any:
+    async def _slow_ws_batch(_session: Any, _commands: Any, **_kwargs: Any) -> Any:
         await asyncio.sleep(0.25)
         return []
 
     async def _fake_get_state(_session: Any, entity_id: str) -> dict[str, Any]:
         return {"entity_id": entity_id, "state": "on", "attributes": {"in_progress": True}}
 
-    monkeypatch.setattr(bridge, "_rest_json", _slow_rest_json)
+    monkeypatch.setattr(bridge, "_ws_batch", _slow_ws_batch)
     monkeypatch.setattr(bridge, "get_state", _fake_get_state)
 
     async def _run_slow() -> list[dict[str, Any]]:
@@ -284,12 +284,13 @@ def test_ha_bridge_non_blocking_update_install_and_zones_labels_registries(
     assert slow_res[0]["attributes"]["in_progress"] is True
 
     # 2. Immediate HTTP error during update.install propagates as HABridgeError
-    async def _failing_rest_json(_session: Any, _method: str, _path: str, **_kwargs: Any) -> Any:
-        raise HABridgeError("api_error", "HA Core API HTTP 400: invalid entity")
+    async def _failing_ws_batch(_session: Any, commands: Any, **_kwargs: Any) -> Any:
+        assert commands[0][0] == "call_service"
+        raise HABridgeError("api_error", "Błąd komendy HA WS 'call_service': invalid entity")
 
-    monkeypatch.setattr(bridge, "_rest_json", _failing_rest_json)
+    monkeypatch.setattr(bridge, "_ws_batch", _failing_ws_batch)
 
-    with pytest.raises(HABridgeError, match="HTTP 400"):
+    with pytest.raises(HABridgeError, match="invalid entity"):
         asyncio.run(
             bridge._trigger_update_install(
                 SimpleNamespace(),  # type: ignore[arg-type]
@@ -576,9 +577,9 @@ def test_addon_v035_host_metrics_policy_and_minimal_privileges(tmp_path: Path) -
     from ha_panel_addon.const import ADDON_VERSION
     from ha_panel_addon.host_metrics import collect_host_metrics
 
-    assert ADDON_VERSION == "0.3.25"
+    assert ADDON_VERSION == "0.3.26"
     config_yaml = (ADDON_DIR / "config.yaml").read_text(encoding="utf-8")
-    assert 'version: "0.3.25"' in config_yaml
+    assert 'version: "0.3.26"' in config_yaml
     assert 'access_metrics: "global"' in config_yaml
     # Ensure NO privilege escalation was added to config.yaml!
     import re
@@ -1136,7 +1137,7 @@ def test_addon_v036_voice_assistant_ws_commands_and_strict_validation(
     from ha_panel_addon.const import ADDON_VERSION
     from ha_panel_addon.ha_bridge import HABridgeError, HomeAssistantBridge
 
-    assert ADDON_VERSION == "0.3.25"
+    assert ADDON_VERSION == "0.3.26"
     changelog = (ADDON_DIR / "CHANGELOG.md").read_text(encoding="utf-8")
     assert "## 0.3.6" in changelog
     assert "## 0.3.7" in changelog
@@ -1302,9 +1303,9 @@ def test_addon_v036_voice_assistant_ws_commands_and_strict_validation(
 def test_addon_v037_custom_sentences_manifest_docs_and_policy() -> None:
     from ha_panel_addon.const import ADDON_VERSION
 
-    assert ADDON_VERSION == "0.3.25"
+    assert ADDON_VERSION == "0.3.26"
     config_yaml = (ADDON_DIR / "config.yaml").read_text(encoding="utf-8")
-    assert 'version: "0.3.25"' in config_yaml
+    assert 'version: "0.3.26"' in config_yaml
     assert "type: homeassistant_config" in config_yaml
     assert "read_only: false" in config_yaml
     assert 'access_custom_sentences: "global"' in config_yaml
